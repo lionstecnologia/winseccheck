@@ -10,6 +10,8 @@
     3. Compara com o Firewall do Windows e mostra o que esta liberado ou bloqueado.
     4. Verifica banco de dados, compartilhamentos, contas, servicos, tarefas,
        acesso remoto, tentativas de invasao, energia, rede e backup.
+       Desempenho: CPU, memoria, latencia de disco, banco em HD mecanico,
+       Defender verificando o banco de dados e erros de disco.
     5. Gera um SCRIPT DE REGRAS DE FIREWALL que libera somente a rede local,
        para voce revisar e aplicar sem prejudicar as estacoes.
     6. Gera relatorio HTML + CSV.
@@ -550,6 +552,119 @@ function Test-ProtecaoEDisco {
     Add-Resultado 'Desempenho' 'Memoria RAM' $st "$ram GB. Para servidor com banco de dados, recomendado 8 GB ou mais."
 }
 
+function Get-TipoMidiaServidor([string]$Letra) {
+    try {
+        $num = (Get-Partition -DriveLetter $Letra.TrimEnd(':', '\') -ErrorAction Stop | Get-Disk -ErrorAction Stop).Number
+        $pd = Get-PhysicalDisk -ErrorAction Stop | Where-Object { "$($_.DeviceId)" -eq "$num" } | Select-Object -First 1
+        if ($pd -and ("$($pd.MediaType)" -eq 'SSD' -or "$($pd.BusType)" -eq 'NVMe')) { return 'SSD' }
+        if ($pd -and "$($pd.MediaType)" -eq 'HDD') { return 'HDD' }
+    } catch {}
+    return 'Desconhecido'
+}
+
+function Test-DesempenhoServidor {
+    Write-Etapa 'Desempenho (somente leitura)'
+    # ---- Medicao de 10 s: CPU, disco e processos ----
+    $nucleos = [Environment]::ProcessorCount
+    $t0 = @{}
+    foreach ($p in Get-Process -ErrorAction SilentlyContinue) { try { $t0[$p.Id] = $p.TotalProcessorTime.TotalMilliseconds } catch {} }
+    $d0 = Get-CimInstance Win32_PerfRawData_PerfDisk_PhysicalDisk -Filter "Name='_Total'" -ErrorAction SilentlyContinue
+    $ini = Get-Date
+    $cpu = New-Object System.Collections.Generic.List[double]
+    for ($i = 0; $i -lt 10; $i++) {
+        Start-Sleep -Seconds 1
+        $c = Get-CimInstance Win32_PerfFormattedData_PerfOS_Processor -Filter "Name='_Total'" -ErrorAction SilentlyContinue
+        if ($c) { $cpu.Add([double]$c.PercentProcessorTime) }
+    }
+    $ms = ((Get-Date) - $ini).TotalMilliseconds
+    $d1 = Get-CimInstance Win32_PerfRawData_PerfDisk_PhysicalDisk -Filter "Name='_Total'" -ErrorAction SilentlyContinue
+    $procs = @(foreach ($p in Get-Process -ErrorAction SilentlyContinue) {
+        if ($p.Id -eq 0) { continue }
+        $pc = 0
+        if ($t0.ContainsKey($p.Id)) { try { $pc = ($p.TotalProcessorTime.TotalMilliseconds - $t0[$p.Id]) / ($ms * $nucleos) * 100 } catch {} }
+        [pscustomobject]@{ Nome = $p.ProcessName; CPU = [double]$pc; RAM = [double]$p.WorkingSet64 }
+    }) | Group-Object Nome | ForEach-Object {
+        [pscustomobject]@{ Nome = $_.Name; CPU = [math]::Round(($_.Group | Measure-Object CPU -Sum).Sum, 1); RAMMB = [math]::Round(($_.Group | Measure-Object RAM -Sum).Sum / 1MB, 0) }
+    }
+    $topCpu = ($procs | Sort-Object CPU -Descending | Select-Object -First 4 | ForEach-Object { "$($_.Nome) ($($_.CPU)%)" }) -join ', '
+    $topRam = ($procs | Sort-Object RAMMB -Descending | Select-Object -First 4 | ForEach-Object { "$($_.Nome) ($($_.RAMMB) MB)" }) -join ', '
+
+    if ($cpu.Count) {
+        $media = [math]::Round(($cpu | Measure-Object -Average).Average, 0)
+        $st = if ($media -ge 70) { 'Alerta' } else { 'OK' }
+        Add-Resultado 'Desempenho' 'Uso de CPU' $st "Media $media% em 10 s. Maiores: $topCpu"
+    }
+    $os = Get-CimInstance Win32_OperatingSystem
+    $usoRam = [math]::Round((1 - ($os.FreePhysicalMemory / $os.TotalVisibleMemorySize)) * 100, 0)
+    $st = if ($usoRam -ge 85) { 'Alerta' } else { 'OK' }
+    Add-Resultado 'Desempenho' 'Uso de memoria' $st "$usoRam% em uso. Maiores: $topRam"
+
+    if ($d0 -and $d1 -and [double]$d1.Frequency_PerfTime -gt 0) {
+        $ops = [double]$d1.AvgDisksecPerTransfer_Base - [double]$d0.AvgDisksecPerTransfer_Base
+        $ticks = [double]$d1.AvgDisksecPerTransfer - [double]$d0.AvgDisksecPerTransfer
+        if ($ops -gt 0 -and $ticks -ge 0) {
+            $lat = [math]::Round(($ticks / [double]$d1.Frequency_PerfTime) / $ops * 1000, 1)
+            $st = if ($lat -ge 25) { 'Alerta' } else { 'OK' }
+            Add-Resultado 'Desempenho' 'Resposta do disco' $st "Tempo medio por operacao: $lat ms (estacoes ficam lentas acima de ~25 ms)."
+        }
+    }
+
+    # ---- Disco do sistema e dos bancos de dados ----
+    $tipoSis = Get-TipoMidiaServidor $env:SystemDrive
+    if ($tipoSis -eq 'HDD') {
+        Add-Resultado 'Desempenho' 'Disco do sistema' 'Alerta' 'HD mecanico: em servidor com banco de dados, o SSD e a melhoria de maior impacto para as estacoes.'
+    }
+    $bancos = @(Get-CimInstance Win32_Service | Where-Object {
+        $n = $_.Name; $_.State -eq 'Running' -and $n -notmatch 'SQLBrowser|SQLAgent|Guardian' -and ($PadroesBanco | Where-Object { $n -like $_ })
+    })
+    $exes = @(foreach ($b in $bancos) {
+        $exe = if ($b.PathName -match '^\s*"([^"]+)"') { $Matches[1] } elseif ($b.PathName -match '^\s*(\S+\.exe)') { $Matches[1] } else { $null }
+        if ($exe -and (Test-Path -LiteralPath $exe)) { [pscustomobject]@{ Servico = $b.DisplayName; Exe = $exe } }
+    })
+    foreach ($e in $exes) {
+        $t = Get-TipoMidiaServidor (Split-Path $e.Exe -Qualifier)
+        if ($t -eq 'HDD') { Add-Resultado 'Desempenho' "Disco do banco ($($e.Servico))" 'Alerta' "Instalado em HD mecanico ($(Split-Path $e.Exe -Qualifier)). Migrar para SSD acelera todas as estacoes." }
+    }
+
+    # ---- Antivirus verificando o banco: causa classica de lentidao nas estacoes ----
+    try {
+        $mp = Get-MpComputerStatus -ErrorAction Stop
+        if ($mp.RealTimeProtectionEnabled -and $exes.Count) {
+            $pref = Get-MpPreference -ErrorAction Stop
+            $exclProc = @($pref.ExclusionProcess) | Where-Object { $_ }
+            $exclPath = @($pref.ExclusionPath) | Where-Object { $_ }
+            foreach ($e in $exes) {
+                $pasta = Split-Path $e.Exe -Parent
+                $coberto = ($exclProc | Where-Object { $e.Exe -like $_ -or (Split-Path $e.Exe -Leaf) -eq $_ }) -or
+                           ($exclPath | Where-Object { $e.Exe -like "$($_.TrimEnd('\'))\*" -or $pasta -eq $_.TrimEnd('\') })
+                if ($coberto) {
+                    Add-Resultado 'Desempenho' "Defender x $($e.Servico)" 'OK' 'Processo do banco excluido da verificacao em tempo real.'
+                } else {
+                    Add-Resultado 'Desempenho' "Defender x $($e.Servico)" 'Alerta' ("O Defender verifica cada leitura/gravacao do banco, deixando as estacoes lentas. Com o fornecedor do sistema, avalie: Add-MpPreference -ExclusionProcess '{0}' (e a pasta dos arquivos de dados)." -f $e.Exe)
+                }
+            }
+        }
+    } catch {}
+
+    # ---- Plano de energia ----
+    $esq = (powercfg /getactivescheme) -join ' '
+    if ($esq -notmatch '8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c') {
+        $nome = if ($esq -match '\((.+)\)') { $Matches[1] } else { 'desconhecido' }
+        Add-Resultado 'Desempenho' 'Plano de energia' 'Info' "'$nome'. Em servidor, 'Alto desempenho' reduz a latencia: powercfg /setactive 8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c"
+    } else {
+        Add-Resultado 'Desempenho' 'Plano de energia' 'OK' 'Alto desempenho'
+    }
+
+    # ---- Erros de disco ----
+    $err = @(Get-WinEvent -FilterHashtable @{ LogName = 'System'; Id = 7, 11, 51, 55, 129, 153; StartTime = (Get-Date).AddDays(-30) } -ErrorAction SilentlyContinue |
+             Where-Object { $_.ProviderName -match '^(disk|Ntfs|stor|iaStor|nvme)' })
+    if ($err.Count) {
+        Add-Resultado 'Desempenho' 'Erros de disco (30 dias)' 'Critico' "$($err.Count) evento(s) de erro/timeout de disco: risco para o banco de dados. Verifique backup e saude do disco imediatamente."
+    } else {
+        Add-Resultado 'Desempenho' 'Erros de disco (30 dias)' 'OK' 'Nenhum'
+    }
+}
+
 # =====================================================================
 #  RELATORIO
 # =====================================================================
@@ -699,6 +814,7 @@ Test-ContasEServicos
 Test-AcessoRemoto
 Test-Backup
 Test-ProtecaoEDisco
+Test-DesempenhoServidor
 $linhasRegras = Invoke-AnaliseFirewall -Escuta $escuta -Observadas $observadas
 
 # Script de regras de firewall

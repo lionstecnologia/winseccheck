@@ -7,6 +7,13 @@
     conta Convidado, AutoRun, RDP/NLA, WDigest, Secure Boot, TPM, BitLocker, LSA,
     administradores locais, contas sem senha, servicos criticos, disco, uptime,
     travamentos, programas de inicializacao e aplicativos indesejados.
+
+    DESEMPENHO: mede CPU, memoria e latencia de disco, identifica os processos
+    que mais consomem, tempo de boot e o que atrasa a inicializacao, tipo e
+    saude dos discos (SSD/HD, desgaste, temperatura, erros), plano de energia,
+    efeitos visuais, arquivo de paginacao, drivers com problema e espaco
+    ocupado por caches. Otimiza de forma REVERSIVEL (-Modo Desfazer).
+
     Corrige o que for seguro corrigir automaticamente (sempre com confirmacao,
     a menos que -Forcar seja usado), cria ponto de restauracao antes das mudancas
     e gera relatorio HTML + CSV + log.
@@ -23,8 +30,18 @@
 .EXAMPLE
     .\WinSecCheck.ps1 -Modo Completo -Forcar
         Tudo, sem perguntas (uso em tarefa agendada / implantacao).
+.EXAMPLE
+    .\WinSecCheck.ps1 -Modo Desempenho
+        Diagnostico de lentidao + otimizacoes (pergunta antes de cada uma).
+.EXAMPLE
+    .\WinSecCheck.ps1 -Modo Desfazer
+        Reverte as otimizacoes de desempenho registradas na ultima execucao.
 
 .NOTES
+    Efeitos visuais sao aplicados ao usuario que executa o script (HKCU).
+    Com -Forcar, so sao desativados na inicializacao os programas da lista
+    $InicializacaoDispensavel; os demais exigem confirmacao.
+
     Execute como Administrador no Windows PowerShell 5.1 (powershell.exe):
     powershell.exe -ExecutionPolicy Bypass -File .\WinSecCheck.ps1
 #>
@@ -32,10 +49,12 @@
 #Requires -Version 5.1
 [CmdletBinding()]
 param(
-    [ValidateSet('Menu', 'Auditoria', 'Corrigir', 'Completo')]
+    [ValidateSet('Menu', 'Auditoria', 'Corrigir', 'Completo', 'Desempenho', 'Desfazer')]
     [string]$Modo = 'Menu',
     [switch]$Forcar,
     [switch]$RemoverBloatware,
+    [switch]$OtimizarDesempenho,
+    [switch]$Rapido,
     [switch]$IncluirProvisionados,
     [switch]$SemPontoRestauracao,
     [string]$PastaSaida = "$env:ProgramData\WinSecCheck"
@@ -52,7 +71,43 @@ $Config = @{
     DiasArquivosTemp          = 7
     MaxAdminsLocais           = 2
     DiasMaxUptime             = 14
+    # Desempenho
+    PercentualMaxCPU          = 70     # media de CPU durante a medicao
+    PercentualMaxRAM          = 85     # memoria em uso
+    LatenciaMaxDiscoMs        = 25     # tempo medio por operacao de disco
+    SegundosMaxBoot           = 90     # tempo de inicializacao (ate a area de trabalho pronta)
+    MaxItensInicializacao     = 8
+    DesgasteMaxSSD            = 80     # % de vida util consumida
+    TempMaxDisco              = 55     # graus Celsius
+    CargaCPUVarredura         = 30     # % maxima de CPU nas varreduras agendadas do Defender
+    LimiteDescartaveisGB      = 1      # alerta acima disso em temporarios/caches
+    SegundosMedicao           = 10
 }
+
+# Programas de inicializacao que NUNCA sao desativados (seguranca, drivers, acesso remoto oficial)
+$InicializacaoEssencial = @(
+    '*SecurityHealth*', '*Defender*', '*MsMpEng*', '*Kaspersky*', '*avp*', '*ESET*', '*egui*',
+    '*Bitdefender*', '*Sophos*', '*Avast*', '*AVG*', '*Norton*', '*Trend Micro*', '*SentinelOne*',
+    '*CrowdStrike*', '*Malwarebytes*', '*Realtek*', '*RtkAud*', '*igfx*', '*Intel*', '*NVIDIA*',
+    '*AMD*', '*Radeon*', '*Synaptics*', '*ETD*', '*Elan*', '*Waves*', '*Dolby*', '*ctfmon*',
+    '*AnyDesk*', '*TeamViewer*', '*RustDesk*', '*VPN*', '*FortiClient*', '*OneDrive*', '*VMware*'
+)
+
+# Programas comuns que podem ser desativados na inicializacao sem prejuizo (abrem quando o usuario usar)
+$InicializacaoDispensavel = @(
+    '*Spotify*', '*Discord*', '*Steam*', '*EpicGames*', '*Skype*', '*CCleaner*', '*iTunesHelper*',
+    '*AdobeGCInvoker*', '*Adobe Creative Cloud*', '*AdobeAAMUpdater*', '*Ccleaner*', '*uTorrent*',
+    '*BitTorrent*', '*Opera*Assistant*', '*MicrosoftEdgeAutoLaunch*', '*GoogleChromeAutoLaunch*',
+    '*Cortana*', '*Lync*', '*WhatsApp*', '*Telegram*', '*Zoom*', '*Dropbox*Update*'
+)
+
+# GUIDs dos planos de energia padrao do Windows
+$GuidEconomia       = 'a1841308-3541-4fab-bc81-f71556f20b4a'
+$GuidEquilibrado    = '381b4222-f694-41f0-9685-ff5bb260df2e'
+$GuidAltoDesempenho = '8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c'
+
+# Correcoes que pertencem ao escopo de desempenho
+$IdsDesempenho = @('PlanoEnergia', 'EfeitosVisuais', 'Inicializacao', 'OtimizarDisco', 'DefenderCPU', 'Pagefile', 'LimpezaTemp')
 
 # Apps da Store considerados indesejados (aceita curingas)
 $BloatwareAppx = @(
@@ -142,6 +197,82 @@ function Get-RegValor([string]$Caminho, [string]$Nome) {
 function Set-RegValor([string]$Caminho, [string]$Nome, $Valor, [string]$Tipo = 'DWord') {
     if (-not (Test-Path $Caminho)) { New-Item -Path $Caminho -Force | Out-Null }
     New-ItemProperty -Path $Caminho -Name $Nome -Value $Valor -PropertyType $Tipo -Force | Out-Null
+}
+
+# ---- Registro de desfazer: toda otimizacao de desempenho guarda o valor original ----
+$script:Desfazer = New-Object System.Collections.Generic.List[object]
+
+function Set-RegValorComBackup([string]$Caminho, [string]$Nome, $Valor, [string]$Tipo = 'DWord') {
+    $jaGuardado = $script:Desfazer | Where-Object { $_.Tipo -eq 'Registro' -and $_.Caminho -eq $Caminho -and $_.Nome -eq $Nome }
+    if (-not $jaGuardado) {
+        $existia = $false; $orig = $null; $tipoOrig = $Tipo
+        $k = Get-Item -LiteralPath $Caminho -ErrorAction SilentlyContinue
+        if ($k -and ($k.GetValueNames() -contains $Nome)) {
+            $existia  = $true
+            $orig     = $k.GetValue($Nome, $null, 'DoNotExpandEnvironmentNames')
+            $tipoOrig = "$($k.GetValueKind($Nome))"
+        }
+        if ($orig -is [byte[]]) { $orig = [Convert]::ToBase64String($orig) }
+        $script:Desfazer.Add([pscustomobject]@{ Tipo = 'Registro'; Caminho = $Caminho; Nome = $Nome; Existia = $existia; Valor = $orig; TipoValor = $tipoOrig })
+    }
+    Set-RegValor $Caminho $Nome $Valor $Tipo
+}
+
+function Save-Desfazer {
+    if ($script:Desfazer.Count -eq 0) { return }
+    $arq = Join-Path $PastaSaida "desfazer_$Carimbo.json"
+    ConvertTo-Json -InputObject @($script:Desfazer.ToArray()) -Depth 4 | Out-File -FilePath $arq -Encoding utf8
+    Write-Host "  Alteracoes de desempenho registradas em $arq" -ForegroundColor DarkGray
+    Write-Host '  Para reverter: menu "Desfazer otimizacoes" ou -Modo Desfazer' -ForegroundColor DarkGray
+}
+
+function Undo-Otimizacoes {
+    Write-Etapa 'Desfazer otimizacoes de desempenho'
+    $arqs = @(Get-ChildItem -Path $PastaSaida -Filter 'desfazer_*.json' -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending)
+    if ($arqs.Count -eq 0) { Write-Host '  Nenhuma otimizacao registrada para desfazer.' -ForegroundColor Green; return }
+    $arq = $arqs[0]
+    if (-not $Forcar -and $arqs.Count -gt 1) {
+        for ($i = 0; $i -lt $arqs.Count; $i++) { Write-Host ("  {0}. {1}" -f ($i + 1), $arqs[$i].LastWriteTime.ToString('dd/MM/yyyy HH:mm')) }
+        $esc = Read-Host 'Qual execucao desfazer? [1 = mais recente]'
+        if ($esc -match '^\d+$' -and [int]$esc -ge 1 -and [int]$esc -le $arqs.Count) { $arq = $arqs[[int]$esc - 1] }
+    }
+    if (-not (Confirmar "Desfazer as otimizacoes de $($arq.LastWriteTime.ToString('dd/MM/yyyy HH:mm'))?")) { return }
+
+    $itens = @(Get-Content -LiteralPath $arq.FullName -Raw | ConvertFrom-Json)
+    [array]::Reverse($itens)
+    foreach ($d in $itens) {
+        try {
+            switch ($d.Tipo) {
+                'Registro' {
+                    if ($d.Existia) {
+                        $v = $d.Valor
+                        switch ($d.TipoValor) {
+                            'Binary'      { $v = [Convert]::FromBase64String([string]$v) }
+                            'MultiString' { $v = [string[]]@($v) }
+                            'DWord'       { $v = [int]$v }
+                            'QWord'       { $v = [long]$v }
+                        }
+                        Set-RegValor $d.Caminho $d.Nome $v $d.TipoValor
+                    } else {
+                        Remove-ItemProperty -LiteralPath $d.Caminho -Name $d.Nome -ErrorAction SilentlyContinue
+                    }
+                    $desc = "$($d.Caminho)\$($d.Nome)"
+                }
+                'PlanoEnergia' { powercfg /setactive $d.Valor | Out-Null; $desc = 'Plano de energia' }
+                'Defender'     { Set-MpPreference -ScanAvgCPULoadFactor ([int]$d.Valor) -ErrorAction Stop; $desc = 'Carga de CPU do Defender' }
+                'Tarefa'       { Disable-ScheduledTask -TaskPath $d.Caminho -TaskName $d.Nome -ErrorAction Stop | Out-Null; $desc = "Tarefa $($d.Nome)" }
+                'Pagefile'     { $desc = 'Arquivo de paginacao (mantido automatico: e o recomendado)' }
+                default        { $desc = $d.Tipo }
+            }
+            Write-Host "  [RESTAURADO] $desc" -ForegroundColor Green
+            Add-Acao "Desfazer: $desc" 'Restaurado'
+        } catch {
+            Write-Host "  [FALHA] $($d.Tipo) $($d.Nome): $($_.Exception.Message)" -ForegroundColor Red
+            Add-Acao "Desfazer: $($d.Tipo) $($d.Nome)" "Falha: $($_.Exception.Message)"
+        }
+    }
+    Rename-Item -LiteralPath $arq.FullName -NewName ($arq.Name -replace '^desfazer_', 'desfeito_') -ErrorAction SilentlyContinue
+    Write-Host '  Concluido. Efeitos visuais e inicializacao voltam ao normal apos sair e entrar novamente no Windows.' -ForegroundColor Green
 }
 
 # =====================================================================
@@ -256,19 +387,23 @@ function Test-Atualizacoes {
         }
     } catch {}
 
-    Write-Host '  Pesquisando atualizacoes pendentes (pode levar alguns minutos)...' -ForegroundColor DarkGray
-    try {
-        $sessao = New-Object -ComObject Microsoft.Update.Session
-        $res = $sessao.CreateUpdateSearcher().Search("IsInstalled=0 and IsHidden=0 and Type='Software'")
-        $n = $res.Updates.Count
-        if ($n -gt 0) {
-            $titulos = @(); foreach ($u in $res.Updates) { $titulos += $u.Title }
-            Add-Resultado 'Atualizacoes' 'Pendentes' 'Alerta' "$n pendente(s): $(($titulos | Select-Object -First 3) -join ' | ')" 'WindowsUpdate'
-        } else {
-            Add-Resultado 'Atualizacoes' 'Pendentes' 'OK' 'Sistema atualizado'
+    if ($Rapido) {
+        Add-Resultado 'Atualizacoes' 'Pendentes' 'Info' 'Consulta ao Windows Update ignorada (-Rapido).'
+    } else {
+        Write-Host '  Pesquisando atualizacoes pendentes (pode levar alguns minutos)...' -ForegroundColor DarkGray
+        try {
+            $sessao = New-Object -ComObject Microsoft.Update.Session
+            $res = $sessao.CreateUpdateSearcher().Search("IsInstalled=0 and IsHidden=0 and Type='Software'")
+            $n = $res.Updates.Count
+            if ($n -gt 0) {
+                $titulos = @(); foreach ($u in $res.Updates) { $titulos += $u.Title }
+                Add-Resultado 'Atualizacoes' 'Pendentes' 'Alerta' "$n pendente(s): $(($titulos | Select-Object -First 3) -join ' | ')" 'WindowsUpdate'
+            } else {
+                Add-Resultado 'Atualizacoes' 'Pendentes' 'OK' 'Sistema atualizado'
+            }
+        } catch {
+            Add-Resultado 'Atualizacoes' 'Pendentes' 'Info' "Nao foi possivel consultar: $($_.Exception.Message)"
         }
-    } catch {
-        Add-Resultado 'Atualizacoes' 'Pendentes' 'Info' "Nao foi possivel consultar: $($_.Exception.Message)"
     }
 
     $reboot = (Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending') -or
@@ -392,10 +527,514 @@ function Test-SaudeSistema {
     $quedas = @(Get-WinEvent -FilterHashtable @{ LogName = 'System'; Id = 41; ProviderName = 'Microsoft-Windows-Kernel-Power'; StartTime = (Get-Date).AddDays(-7) } -ErrorAction SilentlyContinue)
     if ($quedas.Count -gt 0) { Add-Resultado 'Saude' 'Desligamentos inesperados (7 dias)' 'Alerta' "$($quedas.Count) ocorrencia(s): verifique energia, drivers e temperatura" }
     else { Add-Resultado 'Saude' 'Desligamentos inesperados (7 dias)' 'OK' 'Nenhum' }
+    # Programas de inicializacao: analisados em detalhe em Test-Desempenho
+}
 
-    $inicio = @(Get-CimInstance Win32_StartupCommand -ErrorAction SilentlyContinue)
-    $st = if ($inicio.Count -gt 15) { 'Alerta' } else { 'Info' }
-    Add-Resultado 'Saude' 'Programas na inicializacao' $st "$($inicio.Count): $((($inicio.Name) | Select-Object -Unique) -join ', ')"
+# =====================================================================
+#  DESEMPENHO - COLETA
+# =====================================================================
+function Test-Notebook {
+    if (Get-CimInstance Win32_Battery -ErrorAction SilentlyContinue) { return $true }
+    $ch = @((Get-CimInstance Win32_SystemEnclosure -ErrorAction SilentlyContinue).ChassisTypes)
+    return [bool]($ch | Where-Object { $_ -in 8, 9, 10, 11, 12, 14, 18, 21, 30, 31, 32 })
+}
+
+$script:CacheMidia = @{}
+function Get-TipoMidia([string]$Letra) {
+    $Letra = $Letra.TrimEnd(':', '\')
+    if ($script:CacheMidia.ContainsKey($Letra)) { return $script:CacheMidia[$Letra] }
+    $tipo = 'Desconhecido'
+    try {
+        $num = (Get-Partition -DriveLetter $Letra -ErrorAction Stop | Get-Disk -ErrorAction Stop).Number
+        $pd = Get-PhysicalDisk -ErrorAction Stop | Where-Object { "$($_.DeviceId)" -eq "$num" } | Select-Object -First 1
+        if ($pd) {
+            if ("$($pd.MediaType)" -eq 'SSD' -or "$($pd.BusType)" -eq 'NVMe') { $tipo = 'SSD' }
+            elseif ("$($pd.MediaType)" -eq 'HDD') { $tipo = 'HDD' }
+        }
+    } catch {}
+    $script:CacheMidia[$Letra] = $tipo
+    return $tipo
+}
+
+function Get-MedicaoDesempenho([int]$Segundos = 10) {
+    # Mede CPU total, ocupacao e latencia do disco e o consumo de cada processo no periodo
+    $nucleos = [Environment]::ProcessorCount
+    $t0 = @{}
+    foreach ($p in Get-Process -ErrorAction SilentlyContinue) {
+        try { $t0[$p.Id] = $p.TotalProcessorTime.TotalMilliseconds } catch {}
+    }
+    $d0 = Get-CimInstance Win32_PerfRawData_PerfDisk_PhysicalDisk -Filter "Name='_Total'" -ErrorAction SilentlyContinue
+    $inicio = Get-Date
+    $cpu  = New-Object System.Collections.Generic.List[double]
+    $ocup = New-Object System.Collections.Generic.List[double]
+    for ($i = 0; $i -lt $Segundos; $i++) {
+        Start-Sleep -Seconds 1
+        $c = Get-CimInstance Win32_PerfFormattedData_PerfOS_Processor -Filter "Name='_Total'" -ErrorAction SilentlyContinue
+        if ($c) { $cpu.Add([double]$c.PercentProcessorTime) }
+        $d = Get-CimInstance Win32_PerfFormattedData_PerfDisk_PhysicalDisk -Filter "Name='_Total'" -ErrorAction SilentlyContinue
+        if ($d) { $ocup.Add([math]::Min(100, [math]::Max(0, 100 - [double]$d.PercentIdleTime))) }
+        Write-Progress -Activity 'Medindo desempenho' -Status "$($i + 1) de $Segundos s" -PercentComplete ((($i + 1) / $Segundos) * 100)
+    }
+    Write-Progress -Activity 'Medindo desempenho' -Completed
+    $decorrido = ((Get-Date) - $inicio).TotalMilliseconds
+    $d1 = Get-CimInstance Win32_PerfRawData_PerfDisk_PhysicalDisk -Filter "Name='_Total'" -ErrorAction SilentlyContinue
+
+    # Latencia media = (delta de ticks / frequencia) / delta de operacoes
+    $latMs = $null
+    if ($d0 -and $d1 -and [double]$d1.Frequency_PerfTime -gt 0) {
+        $ops = [double]$d1.AvgDisksecPerTransfer_Base - [double]$d0.AvgDisksecPerTransfer_Base
+        $ticks = [double]$d1.AvgDisksecPerTransfer - [double]$d0.AvgDisksecPerTransfer
+        if ($ops -gt 0 -and $ticks -ge 0) { $latMs = [math]::Round(($ticks / [double]$d1.Frequency_PerfTime) / $ops * 1000, 1) }
+    }
+
+    $lista = foreach ($p in Get-Process -ErrorAction SilentlyContinue) {
+        if ($p.Id -eq 0) { continue }
+        $pc = 0
+        if ($t0.ContainsKey($p.Id)) {
+            try { $pc = ($p.TotalProcessorTime.TotalMilliseconds - $t0[$p.Id]) / ($decorrido * $nucleos) * 100 } catch {}
+        }
+        [pscustomobject]@{ Nome = $p.ProcessName; CPU = [double]$pc; RAM = [double]$p.WorkingSet64 }
+    }
+    $procs = @($lista | Group-Object Nome | ForEach-Object {
+        [pscustomobject]@{
+            Processo   = $_.Name
+            Instancias = $_.Count
+            CPU        = [math]::Round((($_.Group | Measure-Object CPU -Sum).Sum), 1)
+            RAMMB      = [math]::Round((($_.Group | Measure-Object RAM -Sum).Sum) / 1MB, 0)
+        }
+    })
+
+    [pscustomobject]@{
+        CPU         = if ($cpu.Count) { [math]::Round(($cpu | Measure-Object -Average).Average, 0) } else { $null }
+        CPUPico     = if ($cpu.Count) { ($cpu | Measure-Object -Maximum).Maximum } else { $null }
+        DiscoOcup   = if ($ocup.Count) { [math]::Round(($ocup | Measure-Object -Average).Average, 0) } else { $null }
+        LatenciaMs  = $latMs
+        Processos   = $procs
+    }
+}
+
+function Format-TopProcessos($Procs, [string]$Campo, [int]$Qtd = 4) {
+    $top = $Procs | Sort-Object $Campo -Descending | Select-Object -First $Qtd
+    $txt = foreach ($p in $top) {
+        $n = if ($p.Instancias -gt 1) { "$($p.Processo) x$($p.Instancias)" } else { $p.Processo }
+        if ($Campo -eq 'CPU') { "$n ($($p.CPU)%)" } else { "$n ($($p.RAMMB) MB)" }
+    }
+    return ($txt -join ', ')
+}
+
+function Test-InicializacaoAtiva([string]$Chave, [string]$Nome) {
+    $v = Get-RegValor $Chave $Nome
+    if ($v -is [byte[]] -and $v.Length -gt 0) { return -not ($v[0] -band 1) }   # 02/06 = ativo, 03/07 = desativado
+    return $true
+}
+
+function Get-ItensInicializacao {
+    $raizHKCU = 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved'
+    $raizHKLM = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved'
+    $fontes = @(
+        @{ Reg = 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run';             Aprov = "$raizHKCU\Run";   Escopo = 'Usuario atual' }
+        @{ Reg = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run';             Aprov = "$raizHKLM\Run";   Escopo = 'Todos os usuarios' }
+        @{ Reg = 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Run'; Aprov = "$raizHKLM\Run32"; Escopo = 'Todos os usuarios' }
+    )
+    $itens = New-Object System.Collections.Generic.List[object]
+    foreach ($f in $fontes) {
+        $k = Get-Item -LiteralPath $f.Reg -ErrorAction SilentlyContinue
+        if (-not $k) { continue }
+        foreach ($n in $k.GetValueNames()) {
+            if (-not $n) { continue }
+            $itens.Add([pscustomobject]@{ Nome = $n; Comando = [string]$k.GetValue($n); Aprovacao = $f.Aprov; Escopo = $f.Escopo })
+        }
+    }
+    $pastas = @(
+        @{ Pasta = [Environment]::GetFolderPath('Startup');       Aprov = "$raizHKCU\StartupFolder"; Escopo = 'Usuario atual' }
+        @{ Pasta = [Environment]::GetFolderPath('CommonStartup'); Aprov = "$raizHKLM\StartupFolder"; Escopo = 'Todos os usuarios' }
+    )
+    foreach ($p in $pastas) {
+        if (-not $p.Pasta -or -not (Test-Path -LiteralPath $p.Pasta)) { continue }
+        foreach ($a in Get-ChildItem -LiteralPath $p.Pasta -File -Force -ErrorAction SilentlyContinue | Where-Object { $_.Name -ne 'desktop.ini' }) {
+            $itens.Add([pscustomobject]@{ Nome = $a.Name; Comando = $a.FullName; Aprovacao = $p.Aprov; Escopo = $p.Escopo })
+        }
+    }
+
+    $memPorNome = @{}
+    foreach ($pr in Get-Process -ErrorAction SilentlyContinue) {
+        $memPorNome[$pr.ProcessName] = [double]$memPorNome[$pr.ProcessName] + $pr.WorkingSet64
+    }
+    foreach ($i in $itens) {
+        $exe = ''
+        if ($i.Comando -match '^\s*"([^"]+)"') { $exe = $Matches[1] }
+        elseif ($i.Comando -match '^\s*(.+?\.(exe|lnk|bat|cmd))\b') { $exe = $Matches[1] }
+        else { $exe = ($i.Comando -split '\s')[0] }
+        $base = [IO.Path]::GetFileNameWithoutExtension($exe)
+        $alvo = "$($i.Nome) $($i.Comando)"
+        $mem = if ($base -and $memPorNome.ContainsKey($base)) { [math]::Round($memPorNome[$base] / 1MB, 0) } else { $null }
+        $i | Add-Member -NotePropertyName Ativo       -NotePropertyValue (Test-InicializacaoAtiva $i.Aprovacao $i.Nome)
+        $i | Add-Member -NotePropertyName Essencial   -NotePropertyValue ([bool]($InicializacaoEssencial | Where-Object { $alvo -like $_ }))
+        $i | Add-Member -NotePropertyName Dispensavel -NotePropertyValue ([bool]($InicializacaoDispensavel | Where-Object { $alvo -like $_ }))
+        $i | Add-Member -NotePropertyName MemoriaMB   -NotePropertyValue $mem
+    }
+    return $itens.ToArray()
+}
+
+function Get-AlvosLimpeza {
+    # Cada alvo: pasta, filtro, se apaga so arquivos antigos e se e recursivo
+    $alvos = New-Object System.Collections.Generic.List[object]
+    $add = {
+        param([string]$Nome, [string]$Pasta, [bool]$SoAntigos, [string]$Filtro = '*', [bool]$Recursivo = $true)
+        foreach ($r in @(Resolve-Path -Path $Pasta -ErrorAction SilentlyContinue)) {
+            $alvos.Add([pscustomobject]@{ Nome = $Nome; Pasta = $r.ProviderPath; SoAntigos = $SoAntigos; Filtro = $Filtro; Recursivo = $Recursivo })
+        }
+    }
+    & $add 'Temporarios do Windows'           "$env:windir\Temp" $true
+    & $add 'Despejos de memoria'              "$env:windir\Minidump" $false
+    & $add 'Despejos de memoria'              "$env:windir\LiveKernelReports" $false '*.dmp'
+    & $add 'Despejos de memoria'              "$env:windir" $false 'MEMORY.DMP' $false
+    & $add 'Relatorios de erro do Windows'    "$env:ProgramData\Microsoft\Windows\WER\ReportArchive" $false
+    & $add 'Relatorios de erro do Windows'    "$env:ProgramData\Microsoft\Windows\WER\ReportQueue" $false
+    & $add 'Logs antigos do sistema'          "$env:windir\Logs\CBS" $true '*.cab'
+
+    # Cache do Windows Update: so quando nao ha instalacao em andamento
+    $wuOcupado = $true
+    try { $wuOcupado = (New-Object -ComObject Microsoft.Update.Installer).IsBusy } catch {}
+    if (-not $wuOcupado) { & $add 'Cache do Windows Update' "$env:windir\SoftwareDistribution\Download" $false }
+
+    $emUso = @(Get-Process -Name chrome, msedge, firefox -ErrorAction SilentlyContinue | ForEach-Object { $_.ProcessName } | Select-Object -Unique)
+    foreach ($u in Get-ChildItem "$env:SystemDrive\Users" -Directory -ErrorAction SilentlyContinue) {
+        $l = Join-Path $u.FullName 'AppData\Local'
+        if (-not (Test-Path -LiteralPath $l)) { continue }
+        & $add 'Temporarios de usuarios'        "$l\Temp" $true
+        & $add 'Cache de internet do Windows'   "$l\Microsoft\Windows\INetCache" $true
+        & $add 'Despejos de falha de programas' "$l\CrashDumps" $false
+        & $add 'Cache de miniaturas'            "$l\Microsoft\Windows\Explorer" $false 'thumbcache_*.db' $false
+        if ($emUso -notcontains 'chrome') {
+            & $add 'Cache de navegadores' "$l\Google\Chrome\User Data\*\Cache" $false
+            & $add 'Cache de navegadores' "$l\Google\Chrome\User Data\*\Code Cache" $false
+        }
+        if ($emUso -notcontains 'msedge') {
+            & $add 'Cache de navegadores' "$l\Microsoft\Edge\User Data\*\Cache" $false
+            & $add 'Cache de navegadores' "$l\Microsoft\Edge\User Data\*\Code Cache" $false
+        }
+        if ($emUso -notcontains 'firefox') {
+            & $add 'Cache de navegadores' "$l\Mozilla\Firefox\Profiles\*\cache2" $false
+        }
+    }
+    return $alvos.ToArray()
+}
+
+function Get-ArquivosAlvo($Alvo, [datetime]$Limite) {
+    $p = @{ LiteralPath = $Alvo.Pasta; Filter = $Alvo.Filtro; File = $true; Force = $true; ErrorAction = 'SilentlyContinue' }
+    if ($Alvo.Recursivo) { $p.Recurse = $true }
+    $arqs = Get-ChildItem @p
+    if ($Alvo.SoAntigos) { $arqs = $arqs | Where-Object { $_.LastWriteTime -lt $Limite } }
+    return $arqs
+}
+
+function Measure-ArquivosDescartaveis {
+    $limite = (Get-Date).AddDays(-$Config.DiasArquivosTemp)
+    $total = 0
+    foreach ($a in Get-AlvosLimpeza) {
+        $s = (Get-ArquivosAlvo $a $limite | Measure-Object Length -Sum).Sum
+        if ($s) { $total += $s }
+    }
+    return $total
+}
+
+# =====================================================================
+#  DESEMPENHO - VERIFICACOES
+# =====================================================================
+function Test-Desempenho {
+    Write-Etapa 'Desempenho'
+    $os   = Get-CimInstance Win32_OperatingSystem
+    $cs   = Get-CimInstance Win32_ComputerSystem
+    $cpus = @(Get-CimInstance Win32_Processor)
+    $ramGB    = [math]::Round($cs.TotalPhysicalMemory / 1GB, 1)
+    $nucleos  = ($cpus | Measure-Object NumberOfCores -Sum).Sum
+    $threads  = ($cpus | Measure-Object NumberOfLogicalProcessors -Sum).Sum
+    $script:Notebook = Test-Notebook
+    $tipoSistema = Get-TipoMidia $env:SystemDrive
+    $script:Hardware = '{0} | {1} nucleos/{2} threads | {3} GB RAM | disco do sistema: {4} | {5}' -f `
+        $cpus[0].Name.Trim(), $nucleos, $threads, $ramGB, $tipoSistema, $(if ($script:Notebook) { 'notebook' } else { 'desktop' })
+    Add-Resultado 'Desempenho' 'Hardware' 'Info' $script:Hardware
+
+    # ---- Hardware: os dois maiores gargalos em equipamentos lentos ----
+    if ($tipoSistema -eq 'HDD') {
+        Add-Resultado 'Desempenho' 'Disco do sistema' 'Critico' 'HD mecanico: e a principal causa de lentidao no Windows 10/11. Trocar por SSD e a melhoria de maior impacto (boot e programas ate 5x mais rapidos).'
+    } elseif ($tipoSistema -eq 'SSD') {
+        Add-Resultado 'Desempenho' 'Disco do sistema' 'OK' 'SSD'
+    }
+    if ($ramGB -lt 3.5) {
+        Add-Resultado 'Desempenho' 'Memoria instalada' 'Critico' "$ramGB GB: insuficiente para Windows 10/11. Upgrade para 8 GB recomendado."
+    } elseif ($ramGB -lt 7) {
+        Add-Resultado 'Desempenho' 'Memoria instalada' 'Alerta' "$ramGB GB: limitado para navegador + Office + sistema. Upgrade para 8 GB (16 GB em uso intenso)."
+    } else {
+        Add-Resultado 'Desempenho' 'Memoria instalada' 'OK' "$ramGB GB"
+    }
+
+    # ---- Medicao em tempo real ----
+    $seg = if ($Rapido) { 5 } else { $Config.SegundosMedicao }
+    Write-Host "  Medindo CPU, memoria e disco por $seg segundos (evite usar o computador)..." -ForegroundColor DarkGray
+    $m = Get-MedicaoDesempenho -Segundos $seg
+    $script:Medicao = $m
+
+    if ($null -ne $m.CPU) {
+        $topCpu = Format-TopProcessos $m.Processos 'CPU'
+        if ($m.CPU -ge $Config.PercentualMaxCPU) {
+            Add-Resultado 'Desempenho' 'Uso de CPU' 'Alerta' "Media $($m.CPU)% (pico $($m.CPUPico)%). Maiores consumidores: $topCpu"
+        } else {
+            Add-Resultado 'Desempenho' 'Uso de CPU' 'OK' "Media $($m.CPU)% (pico $($m.CPUPico)%). Maiores: $topCpu"
+        }
+    }
+
+    $usoRam = [math]::Round((1 - ($os.FreePhysicalMemory / $os.TotalVisibleMemorySize)) * 100, 0)
+    $topRam = Format-TopProcessos $m.Processos 'RAMMB'
+    if ($usoRam -ge $Config.PercentualMaxRAM) {
+        Add-Resultado 'Desempenho' 'Uso de memoria' 'Alerta' "$usoRam% em uso: o Windows passa a usar o disco como memoria. Maiores consumidores: $topRam"
+    } else {
+        Add-Resultado 'Desempenho' 'Uso de memoria' 'OK' "$usoRam% em uso. Maiores: $topRam"
+    }
+
+    if ($null -ne $m.LatenciaMs) {
+        $txt = "Tempo medio por operacao: $($m.LatenciaMs) ms, ocupacao $($m.DiscoOcup)%"
+        if ($m.LatenciaMs -ge $Config.LatenciaMaxDiscoMs -or $m.DiscoOcup -ge 80) {
+            Add-Resultado 'Desempenho' 'Resposta do disco' 'Alerta' "$txt. Disco saturado causa travamentos (ideal SSD < 5 ms)."
+        } else {
+            Add-Resultado 'Desempenho' 'Resposta do disco' 'OK' $txt
+        }
+    }
+
+    # ---- Arquivo de paginacao ----
+    if (-not $cs.AutomaticManagedPagefile -and -not (Get-CimInstance Win32_PageFileSetting -ErrorAction SilentlyContinue)) {
+        Add-Resultado 'Desempenho' 'Arquivo de paginacao' 'Alerta' 'Desativado: com memoria cheia, programas travam ou fecham sozinhos.' 'Pagefile'
+    }
+
+    # ---- Tempo de inicializacao e o que o atrasa ----
+    $logDiag = 'Microsoft-Windows-Diagnostics-Performance/Operational'
+    try {
+        $boots = @(Get-WinEvent -FilterHashtable @{ LogName = $logDiag; Id = 100 } -MaxEvents 5 -ErrorAction Stop)
+        $tempos = foreach ($e in $boots) {
+            $bt = ([xml]$e.ToXml()).Event.EventData.Data | Where-Object { $_.Name -eq 'BootTime' }
+            if ($bt) { [double]$bt.'#text' / 1000 }
+        }
+        if ($tempos) {
+            $media = [math]::Round(($tempos | Measure-Object -Average).Average, 0)
+            if ($media -gt $Config.SegundosMaxBoot) {
+                Add-Resultado 'Desempenho' 'Tempo de inicializacao' 'Alerta' "Media de $media s nas ultimas $(@($tempos).Count) inicializacoes (ideal < $($Config.SegundosMaxBoot) s)." 'Inicializacao'
+            } else {
+                Add-Resultado 'Desempenho' 'Tempo de inicializacao' 'OK' "Media de $media s"
+            }
+        }
+    } catch {
+        Add-Resultado 'Desempenho' 'Tempo de inicializacao' 'Info' 'Sem registros de diagnostico de inicializacao.'
+    }
+
+    $lentos = @(Get-WinEvent -FilterHashtable @{ LogName = $logDiag; Id = 101, 102, 103; StartTime = (Get-Date).AddDays(-30) } -ErrorAction SilentlyContinue)
+    if ($lentos.Count -gt 0) {
+        $agr = $lentos | ForEach-Object {
+            $dados = @{}
+            foreach ($n in ([xml]$_.ToXml()).Event.EventData.Data) { $dados[$n.Name] = $n.'#text' }
+            $nome = if ($dados['FriendlyName']) { $dados['FriendlyName'] } else { $dados['Name'] }
+            [pscustomobject]@{ Nome = $nome; Atraso = [double]$dados['DegradationTime'] }
+        } | Where-Object { $_.Nome } | Group-Object Nome | ForEach-Object {
+            [pscustomobject]@{ Nome = $_.Name; Vezes = $_.Count; Atraso = [math]::Round(((($_.Group | Measure-Object Atraso -Average).Average) / 1000), 1) }
+        } | Sort-Object Atraso -Descending | Select-Object -First 5
+        $maior = ($agr | Measure-Object Atraso -Maximum).Maximum
+        $st = if ($maior -ge 5) { 'Alerta' } else { 'Info' }
+        Add-Resultado 'Desempenho' 'O que atrasa a inicializacao (30 dias)' $st (($agr | ForEach-Object { "$($_.Nome) (+$($_.Atraso) s, $($_.Vezes)x)" }) -join '; ')
+    }
+
+    # ---- Programas de inicializacao ----
+    $script:Inicializacao = @(Get-ItensInicializacao)
+    $ativos = @($script:Inicializacao | Where-Object Ativo)
+    $dispensaveis = @($ativos | Where-Object { $_.Dispensavel })
+    $lista = ($ativos | ForEach-Object { if ($_.MemoriaMB) { "$($_.Nome) ($($_.MemoriaMB) MB)" } else { $_.Nome } }) -join ', '
+    if ($ativos.Count -gt $Config.MaxItensInicializacao -or $dispensaveis.Count -gt 0) {
+        $extra = if ($dispensaveis.Count) { " Dispensaveis: $(($dispensaveis.Nome) -join ', ')." } else { '' }
+        Add-Resultado 'Desempenho' 'Programas na inicializacao' 'Alerta' "$($ativos.Count) ativo(s): $lista.$extra" 'Inicializacao'
+    } else {
+        Add-Resultado 'Desempenho' 'Programas na inicializacao' 'OK' "$($ativos.Count) ativo(s): $lista"
+    }
+
+    # ---- Plano de energia ----
+    $esquema = (powercfg /getactivescheme) -join ' '
+    $guid = if ($esquema -match '([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})') { $Matches[1].ToLower() } else { '' }
+    $nomePlano = if ($esquema -match '\((.+)\)') { $Matches[1] } else { $guid }
+    if ($guid -eq $GuidEconomia) {
+        Add-Resultado 'Desempenho' 'Plano de energia' 'Alerta' "'$nomePlano': limita a velocidade do processador." 'PlanoEnergia'
+    } else {
+        Add-Resultado 'Desempenho' 'Plano de energia' 'OK' $nomePlano
+    }
+
+    # ---- Efeitos visuais (relevante em equipamentos modestos) ----
+    $fx = Get-RegValor 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\VisualEffects' 'VisualFXSetting'
+    $modesto = ($ramGB -lt 7) -or ($tipoSistema -eq 'HDD') -or ($nucleos -le 2)
+    if ($fx -in 2, 3) {
+        Add-Resultado 'Desempenho' 'Efeitos visuais' 'OK' 'Ajustados para desempenho/personalizados'
+    } elseif ($modesto) {
+        Add-Resultado 'Desempenho' 'Efeitos visuais' 'Alerta' 'Animacoes e transparencias ativas em equipamento modesto: consomem memoria e GPU.' 'EfeitosVisuais'
+    } else {
+        Add-Resultado 'Desempenho' 'Efeitos visuais' 'Info' 'Padrao do Windows (equipamento comporta).'
+    }
+
+    # ---- Saude dos discos fisicos ----
+    try {
+        foreach ($pd in Get-PhysicalDisk -ErrorAction Stop) {
+            $rc = $pd | Get-StorageReliabilityCounter -ErrorAction SilentlyContinue
+            $partes = @("$($pd.MediaType) $($pd.BusType), $([math]::Round($pd.Size / 1GB, 0)) GB")
+            $st = 'OK'
+            if ($rc) {
+                if ($rc.Wear -gt 0) {
+                    $partes += "vida util consumida $($rc.Wear)%"
+                    if ($rc.Wear -ge $Config.DesgasteMaxSSD) { $st = 'Alerta'; $partes += 'planeje a troca' }
+                }
+                if ($rc.Temperature -gt 0) {
+                    $partes += "$($rc.Temperature) C"
+                    if ($rc.Temperature -ge $Config.TempMaxDisco) { $st = 'Alerta'; $partes += 'temperatura alta (ventilacao)' }
+                }
+                if ($rc.ReadErrorsUncorrected -gt 0) { $st = 'Critico'; $partes += "$($rc.ReadErrorsUncorrected) erros de leitura nao corrigidos: faca backup" }
+                if ($rc.PowerOnHours -gt 0) { $partes += "$($rc.PowerOnHours) h ligado" }
+            }
+            Add-Resultado 'Desempenho' "Disco $($pd.FriendlyName)" $st ($partes -join ', ')
+        }
+    } catch {}
+
+    $errosDisco = @(Get-WinEvent -FilterHashtable @{ LogName = 'System'; Id = 7, 11, 51, 55, 129, 153; StartTime = (Get-Date).AddDays(-30) } -ErrorAction SilentlyContinue |
+                    Where-Object { $_.ProviderName -match '^(disk|Ntfs|stor|iaStor|nvme)' })
+    if ($errosDisco.Count -gt 0) {
+        Add-Resultado 'Desempenho' 'Erros de disco (30 dias)' 'Alerta' "$($errosDisco.Count) evento(s) de erro/timeout: disco, cabo ou controladora com problema causam travamentos. Faca backup e teste o disco."
+    } else {
+        Add-Resultado 'Desempenho' 'Erros de disco (30 dias)' 'OK' 'Nenhum'
+    }
+
+    $tarefa = Get-ScheduledTask -TaskPath '\Microsoft\Windows\Defrag\' -TaskName 'ScheduledDefrag' -ErrorAction SilentlyContinue
+    if ($tarefa -and "$($tarefa.State)" -eq 'Disabled') {
+        Add-Resultado 'Desempenho' 'Otimizacao automatica de unidades' 'Alerta' 'Desativada: TRIM (SSD) e desfragmentacao (HD) nao estao rodando.' 'OtimizarDisco'
+    } elseif ($tarefa) {
+        Add-Resultado 'Desempenho' 'Otimizacao automatica de unidades' 'OK' 'Ativa'
+    }
+
+    # ---- Drivers / dispositivos com erro ----
+    $dev = @(Get-CimInstance Win32_PnPEntity -Filter 'ConfigManagerErrorCode <> 0' -ErrorAction SilentlyContinue |
+             Where-Object { $_.ConfigManagerErrorCode -notin 22, 45 })
+    if ($dev.Count -gt 0) {
+        $nomes = ($dev | Select-Object -First 6 | ForEach-Object { "$(if ($_.Name) { $_.Name } else { $_.DeviceID }) (codigo $($_.ConfigManagerErrorCode))" }) -join '; '
+        Add-Resultado 'Desempenho' 'Dispositivos com problema' 'Alerta' "$($dev.Count): $nomes. Instale o driver do fabricante."
+    } else {
+        Add-Resultado 'Desempenho' 'Dispositivos com problema' 'OK' 'Nenhum'
+    }
+
+    # ---- Carga do Defender nas varreduras agendadas ----
+    try {
+        $mp = Get-MpComputerStatus -ErrorAction Stop
+        if ($mp.AntivirusEnabled -and $mp.RealTimeProtectionEnabled) {
+            $pref = Get-MpPreference -ErrorAction Stop
+            if ($pref.ScanAvgCPULoadFactor -gt $Config.CargaCPUVarredura) {
+                Add-Resultado 'Desempenho' 'CPU nas varreduras do Defender' 'Alerta' "Ate $($pref.ScanAvgCPULoadFactor)% da CPU durante varreduras agendadas (recomendado $($Config.CargaCPUVarredura)%). A protecao em tempo real nao e afetada." 'DefenderCPU'
+            } else {
+                Add-Resultado 'Desempenho' 'CPU nas varreduras do Defender' 'OK' "Limitada a $($pref.ScanAvgCPULoadFactor)%"
+            }
+        }
+    } catch {}
+
+    # ---- Arquivos descartaveis ----
+    Write-Host '  Calculando espaco ocupado por temporarios e caches...' -ForegroundColor DarkGray
+    $desc = Measure-ArquivosDescartaveis
+    $gb = [math]::Round($desc / 1GB, 2)
+    if ($desc -gt ($Config.LimiteDescartaveisGB * 1GB)) {
+        Add-Resultado 'Desempenho' 'Temporarios e caches' 'Alerta' "$gb GB que podem ser liberados (temporarios, caches, despejos de memoria, Windows Update)." 'LimpezaTemp'
+    } else {
+        Add-Resultado 'Desempenho' 'Temporarios e caches' 'OK' "$gb GB"
+    }
+}
+
+# =====================================================================
+#  DESEMPENHO - OTIMIZACOES (todas reversiveis, exceto limpeza)
+# =====================================================================
+function Set-PlanoEnergia {
+    $atual = $null
+    if (((powercfg /getactivescheme) -join ' ') -match '([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})') { $atual = $Matches[1] }
+    if ($null -eq $script:Notebook) { $script:Notebook = Test-Notebook }
+    $alvo = if ($script:Notebook) { $GuidEquilibrado } else { $GuidAltoDesempenho }
+    if (((powercfg /list) -join ' ') -notmatch $alvo) { $alvo = $GuidEquilibrado }
+    powercfg /setactive $alvo
+    if ($LASTEXITCODE -ne 0) { throw "powercfg retornou codigo $LASTEXITCODE" }
+    if ($atual) { $script:Desfazer.Add([pscustomobject]@{ Tipo = 'PlanoEnergia'; Nome = 'Plano'; Valor = $atual }) }
+    $nome = if ($alvo -eq $GuidAltoDesempenho) { 'Alto desempenho' } else { 'Equilibrado' }
+    Add-Acao 'Plano de energia' "Ativado: $nome"
+}
+
+function Set-EfeitosVisuaisDesempenho {
+    # Desliga animacoes, sombras e transparencia; mantem fontes suavizadas e miniaturas
+    Set-RegValorComBackup 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\VisualEffects' 'VisualFXSetting' 3
+    Set-RegValorComBackup 'HKCU:\Control Panel\Desktop' 'UserPreferencesMask' ([byte[]](0x90, 0x12, 0x03, 0x80, 0x10, 0x00, 0x00, 0x00)) 'Binary'
+    Set-RegValorComBackup 'HKCU:\Control Panel\Desktop' 'FontSmoothing' '2' 'String'
+    Set-RegValorComBackup 'HKCU:\Control Panel\Desktop\WindowMetrics' 'MinAnimate' '0' 'String'
+    Set-RegValorComBackup 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced' 'TaskbarAnimations' 0
+    Set-RegValorComBackup 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize' 'EnableTransparency' 0
+    Set-RegValorComBackup 'HKCU:\Software\Microsoft\Windows\DWM' 'EnableAeroPeek' 0
+    Add-Acao 'Efeitos visuais' "Ajustados para desempenho (usuario $env:USERNAME; vale no proximo logon)"
+}
+
+function Invoke-OtimizarInicializacao {
+    $itens = @(Get-ItensInicializacao | Where-Object { $_.Ativo -and -not $_.Essencial })
+    if ($itens.Count -eq 0) { Write-Host '  Nenhum programa dispensavel na inicializacao.' -ForegroundColor Green; return }
+    $desativados = 0
+    foreach ($i in $itens) {
+        if ($Forcar) {
+            if (-not $i.Dispensavel) { continue }   # sem supervisao, so os conhecidos
+        } else {
+            $mem = if ($i.MemoriaMB) { ", usando $($i.MemoriaMB) MB agora" } else { '' }
+            $sug = if ($i.Dispensavel) { ' [recomendado]' } else { '' }
+            if (-not (Confirmar "  Desativar '$($i.Nome)' na inicializacao$sug ($($i.Escopo)$mem)?")) { continue }
+        }
+        # Mesmo mecanismo do Gerenciador de Tarefas: reversivel, nao apaga nada
+        Set-RegValorComBackup $i.Aprovacao $i.Nome ([byte[]](3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)) 'Binary'
+        Write-Host "  [DESATIVADO] $($i.Nome)" -ForegroundColor Green
+        Add-Acao "Inicializacao: $($i.Nome)" 'Desativado (reversivel)'
+        $desativados++
+    }
+    Write-Host "  $desativados programa(s) desativado(s) na inicializacao. Continuam instalados e abrem normalmente quando usados." -ForegroundColor Green
+}
+
+function Optimize-Discos {
+    Write-Etapa 'Otimizacao de unidades'
+    $tarefa = Get-ScheduledTask -TaskPath '\Microsoft\Windows\Defrag\' -TaskName 'ScheduledDefrag' -ErrorAction SilentlyContinue
+    if ($tarefa -and "$($tarefa.State)" -eq 'Disabled') {
+        Enable-ScheduledTask -InputObject $tarefa -ErrorAction Stop | Out-Null
+        $script:Desfazer.Add([pscustomobject]@{ Tipo = 'Tarefa'; Caminho = '\Microsoft\Windows\Defrag\'; Nome = 'ScheduledDefrag'; Valor = 'Disabled' })
+        Add-Acao 'Otimizacao automatica de unidades' 'Reativada'
+    }
+    $volumes = @(Get-Volume -ErrorAction SilentlyContinue | Where-Object { $_.DriveLetter -and "$($_.DriveType)" -eq 'Fixed' -and $_.FileSystem -eq 'NTFS' })
+    foreach ($v in $volumes) {
+        $l = [string]$v.DriveLetter
+        $tipo = Get-TipoMidia $l
+        try {
+            switch ($tipo) {
+                'SSD' { Write-Host "  ${l}: SSD - executando TRIM..."; Optimize-Volume -DriveLetter $l -ReTrim -ErrorAction Stop; $r = 'TRIM executado' }
+                'HDD' { Write-Host "  ${l}: HD - desfragmentando (pode demorar)..."; Optimize-Volume -DriveLetter $l -Defrag -ErrorAction Stop; $r = 'Desfragmentado' }
+                default { Write-Host "  ${l}: otimizacao padrao do Windows..."; Optimize-Volume -DriveLetter $l -ErrorAction Stop; $r = 'Otimizado' }
+            }
+            Add-Acao "Unidade ${l}:" $r
+        } catch {
+            Write-Host "  [FALHA] ${l}: $($_.Exception.Message)" -ForegroundColor Red
+            Add-Acao "Unidade ${l}:" "Falha: $($_.Exception.Message)"
+        }
+    }
+}
+
+function Set-DefenderCargaCPU {
+    $pref = Get-MpPreference
+    $script:Desfazer.Add([pscustomobject]@{ Tipo = 'Defender'; Nome = 'ScanAvgCPULoadFactor'; Valor = $pref.ScanAvgCPULoadFactor })
+    Set-MpPreference -ScanAvgCPULoadFactor $Config.CargaCPUVarredura
+    Set-MpPreference -ScanOnlyIfIdleEnabled $true -ErrorAction SilentlyContinue
+    try { Set-MpPreference -EnableLowCpuPriority $true -ErrorAction Stop } catch {}
+    Add-Acao 'Defender' "Varreduras agendadas limitadas a $($Config.CargaCPUVarredura)% da CPU"
+}
+
+function Set-PagefileAutomatico {
+    $cs = Get-CimInstance Win32_ComputerSystem
+    Set-CimInstance -InputObject $cs -Property @{ AutomaticManagedPagefile = $true }
+    $script:Desfazer.Add([pscustomobject]@{ Tipo = 'Pagefile'; Nome = 'AutomaticManagedPagefile'; Valor = $false })
+    Add-Acao 'Arquivo de paginacao' 'Gerenciado automaticamente pelo Windows (vale apos reiniciar)'
 }
 
 function Get-BloatwareInstalado {
@@ -421,7 +1060,7 @@ function Test-Software {
     Write-Etapa 'Aplicativos indesejados'
     $bloat = @(Get-BloatwareInstalado)
     if ($bloat.Count -gt 0) {
-        Add-Resultado 'Software' 'Bloatware (Store)' 'Alerta' "$($bloat.Count): $(($bloat.Name) -join ', '). Use a opcao 3 do menu ou -RemoverBloatware."
+        Add-Resultado 'Software' 'Bloatware (Store)' 'Alerta' "$($bloat.Count): $(($bloat.Name) -join ', '). Use a opcao 4 do menu ou -RemoverBloatware."
     } else { Add-Resultado 'Software' 'Bloatware (Store)' 'OK' 'Nenhum encontrado' }
 
     $w32 = @(Get-Win32Suspeitos)
@@ -430,24 +1069,43 @@ function Test-Software {
     } else { Add-Resultado 'Software' 'Programas suspeitos/indesejados' 'OK' 'Nenhum encontrado' }
 }
 
-function Invoke-Auditoria {
+$script:AuditoriaParcial = $false
+function Invoke-Auditoria([switch]$SoDesempenho) {
     $script:Resultados.Clear()
+    $script:AuditoriaParcial = [bool]$SoDesempenho
     Test-SistemaOperacional
-    Test-Antivirus
-    Test-Firewall
-    Test-Atualizacoes
-    Test-ConfiguracoesSeguranca
+    if (-not $SoDesempenho) {
+        Test-Antivirus
+        Test-Firewall
+        Test-Atualizacoes
+        Test-ConfiguracoesSeguranca
+    }
     Test-SaudeSistema
-    Test-Software
+    if (-not $SoDesempenho) { Test-Software }
+    Test-Desempenho
     $c = @($script:Resultados | Where-Object Status -eq 'Critico').Count
     $a = @($script:Resultados | Where-Object Status -eq 'Alerta').Count
-    Write-Host ("`nResumo: {0} critico(s), {1} alerta(s). Nota: {2}/100" -f $c, $a, (Get-Nota)) -ForegroundColor White
+    $notas = if ($SoDesempenho) { "Desempenho: $(Get-Nota -Desempenho)/100" } else { "Seguranca: $(Get-Nota)/100 | Desempenho: $(Get-Nota -Desempenho)/100" }
+    Write-Host ("`nResumo: {0} critico(s), {1} alerta(s). {2}" -f $c, $a, $notas) -ForegroundColor White
 }
 
-function Get-Nota {
-    $c = @($script:Resultados | Where-Object Status -eq 'Critico').Count
-    $a = @($script:Resultados | Where-Object Status -eq 'Alerta').Count
+function Get-Nota([switch]$Desempenho) {
+    $r = @($script:Resultados | Where-Object { ($_.Categoria -eq 'Desempenho') -eq [bool]$Desempenho })
+    $c = @($r | Where-Object Status -eq 'Critico').Count
+    $a = @($r | Where-Object Status -eq 'Alerta').Count
+    if ($Desempenho) { return [math]::Max(0, 100 - ($c * 15) - ($a * 6)) }
     return [math]::Max(0, 100 - ($c * 10) - ($a * 4))
+}
+
+function Invoke-OtimizacaoDesempenho {
+    Invoke-Auditoria -SoDesempenho
+    $antes = Get-Nota -Desempenho
+    New-PontoRestauracao
+    Invoke-Correcoes -Escopo Desempenho
+    Write-Host "`nReavaliando desempenho..." -ForegroundColor Cyan
+    Invoke-Auditoria -SoDesempenho
+    Write-Host ("Nota de desempenho: {0} -> {1}/100. Reinicie o computador para aplicar inicializacao, efeitos visuais e paginacao." -f $antes, (Get-Nota -Desempenho)) -ForegroundColor Green
+    return (Export-Relatorio)
 }
 
 # =====================================================================
@@ -492,22 +1150,66 @@ function Install-AtualizacoesWindows {
     Add-Acao 'Windows Update' "$txt ($($col.Count) atualizacoes). Reinicio: $($r.RebootRequired)"
 }
 
+$script:LimpezaFeita = $false
 function Clear-ArquivosTemporarios {
-    Write-Etapa 'Limpeza de temporarios'
-    $pastas = @("$env:windir\Temp")
-    $pastas += Get-ChildItem "$env:SystemDrive\Users" -Directory -ErrorAction SilentlyContinue |
-               ForEach-Object { Join-Path $_.FullName 'AppData\Local\Temp' }
+    Write-Etapa 'Limpeza avancada (temporarios, caches, despejos de memoria, Windows Update)'
+    $ErrorActionPreference = 'Continue'
+    $livreAntes = (Get-CimInstance Win32_LogicalDisk -Filter "DeviceID='$env:SystemDrive'").FreeSpace
     $limite = (Get-Date).AddDays(-$Config.DiasArquivosTemp)
-    $total = 0
-    foreach ($p in ($pastas | Where-Object { Test-Path $_ })) {
-        $arquivos = Get-ChildItem $p -Recurse -Force -File -ErrorAction SilentlyContinue | Where-Object { $_.LastWriteTime -lt $limite }
-        foreach ($f in $arquivos) {
-            try { $t = $f.Length; Remove-Item $f.FullName -Force -ErrorAction Stop; $total += $t } catch {}
+    $alvos = @(Get-AlvosLimpeza)
+    $porCategoria = [ordered]@{}
+
+    $pararWU = [bool]($alvos | Where-Object { $_.Nome -eq 'Cache do Windows Update' })
+    if ($pararWU) { Stop-Service -Name wuauserv, bits -Force -ErrorAction SilentlyContinue }
+    try {
+        foreach ($a in $alvos) {
+            $bytes = 0
+            foreach ($f in @(Get-ArquivosAlvo $a $limite)) {
+                try { $t = $f.Length; Remove-Item -LiteralPath $f.FullName -Force -ErrorAction Stop; $bytes += $t } catch {}
+            }
+            if (-not $porCategoria.Contains($a.Nome)) { $porCategoria[$a.Nome] = 0 }
+            $porCategoria[$a.Nome] += $bytes
+        }
+    } finally {
+        if ($pararWU) { Start-Service -Name bits, wuauserv -ErrorAction SilentlyContinue }
+    }
+
+    # Cache de otimizacao de entrega (atualizacoes compartilhadas entre PCs)
+    try { Delete-DeliveryOptimizationCache -Force -ErrorAction Stop; $porCategoria['Cache de Delivery Optimization'] = -1 } catch {}
+
+    # Lixeira: contem arquivos do usuario, por isso so com confirmacao explicita (nunca com -Forcar)
+    if (-not $Forcar) {
+        $lixeiras = @(Get-CimInstance Win32_LogicalDisk -Filter 'DriveType=3' | ForEach-Object { Join-Path "$($_.DeviceID)\" '$Recycle.Bin' } | Where-Object { Test-Path -LiteralPath $_ })
+        $tamLix = 0
+        foreach ($lx in $lixeiras) { $s = (Get-ChildItem -LiteralPath $lx -Recurse -Force -File -ErrorAction SilentlyContinue | Measure-Object Length -Sum).Sum; if ($s) { $tamLix += $s } }
+        if ($tamLix -gt 50MB -and (Confirmar "  Esvaziar a Lixeira de TODOS os usuarios ($([math]::Round($tamLix / 1MB, 0)) MB)?")) {
+            foreach ($lx in $lixeiras) {
+                Get-ChildItem -LiteralPath $lx -Directory -Force -ErrorAction SilentlyContinue | ForEach-Object {
+                    Get-ChildItem -LiteralPath $_.FullName -Force -ErrorAction SilentlyContinue | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
+                }
+            }
+            $porCategoria['Lixeira'] = $tamLix
         }
     }
-    $mb = [math]::Round($total / 1MB, 1)
-    Write-Host "  Liberado: $mb MB" -ForegroundColor Green
-    Add-Acao 'Limpeza de temporarios' "$mb MB liberados"
+
+    # Componentes antigos do Windows Update (WinSxS): seguro, porem demorado
+    if (-not $Rapido -and (Confirmar '  Remover versoes antigas de componentes do Windows (DISM, 5-15 min)?')) {
+        Write-Host '  Executando DISM /StartComponentCleanup...' -ForegroundColor DarkGray
+        DISM.exe /Online /Cleanup-Image /StartComponentCleanup | Out-Null
+        Add-Acao 'DISM StartComponentCleanup' "Codigo de saida $LASTEXITCODE"
+    }
+
+    foreach ($k in $porCategoria.Keys) {
+        $v = $porCategoria[$k]
+        $txt = if ($v -lt 0) { 'limpo' } else { "$([math]::Round($v / 1MB, 1)) MB" }
+        Write-Host ("  {0,-34} {1}" -f $k, $txt)
+        if ($v -ne 0) { Add-Acao "Limpeza: $k" $txt }
+    }
+    $livreDepois = (Get-CimInstance Win32_LogicalDisk -Filter "DeviceID='$env:SystemDrive'").FreeSpace
+    $ganho = [math]::Round([math]::Max(0, $livreDepois - $livreAntes) / 1MB, 0)
+    Write-Host "  Espaco livre ganho em ${env:SystemDrive}: $ganho MB" -ForegroundColor Green
+    Add-Acao 'Limpeza avancada' "$ganho MB liberados em $env:SystemDrive"
+    $script:LimpezaFeita = $true
 }
 
 function Invoke-Correcao([string]$Id) {
@@ -536,6 +1238,12 @@ function Invoke-Correcao([string]$Id) {
         '^RDPNLA$'    { Set-RegValor 'HKLM:\SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp' 'UserAuthentication' 1; break }
         '^WDigest$'   { Set-RegValor 'HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\WDigest' 'UseLogonCredential' 0; break }
         '^LimpezaTemp$' { Clear-ArquivosTemporarios; break }
+        '^PlanoEnergia$'   { Set-PlanoEnergia; break }
+        '^EfeitosVisuais$' { Set-EfeitosVisuaisDesempenho; break }
+        '^Inicializacao$'  { Invoke-OtimizarInicializacao; break }
+        '^OtimizarDisco$'  { Optimize-Discos; break }
+        '^DefenderCPU$'    { Set-DefenderCargaCPU; break }
+        '^Pagefile$'       { Set-PagefileAutomatico; break }
         '^Servico:(.+)$' {
             $n = $Matches[1]
             Set-Service -Name $n -StartupType Automatic -ErrorAction SilentlyContinue
@@ -547,8 +1255,15 @@ function Invoke-Correcao([string]$Id) {
 }
 
 function Invoke-Correcoes {
-    Write-Etapa 'Aplicando correcoes'
-    $pendentes = $script:Resultados | Where-Object { $_.Correcao -and $_.Status -in 'Alerta', 'Critico' } |
+    param([ValidateSet('Todos', 'Seguranca', 'Desempenho')][string]$Escopo = 'Todos')
+    Write-Etapa "Aplicando correcoes ($Escopo)"
+    $pendentes = $script:Resultados | Where-Object {
+                     $_.Correcao -and $_.Status -in 'Alerta', 'Critico' -and (
+                         $Escopo -eq 'Todos' -or
+                         ($Escopo -eq 'Desempenho' -and $_.Correcao -in $IdsDesempenho) -or
+                         ($Escopo -eq 'Seguranca' -and ($_.Correcao -notin $IdsDesempenho -or $_.Correcao -eq 'LimpezaTemp'))
+                     )
+                 } |
                  Sort-Object @{ e = { if ($_.Status -eq 'Critico') { 0 } else { 1 } } } |
                  Group-Object Correcao | ForEach-Object { $_.Group[0] }
     if (-not $pendentes) { Write-Host '  Nada a corrigir automaticamente.' -ForegroundColor Green; return }
@@ -564,6 +1279,7 @@ function Invoke-Correcoes {
             Add-Acao $r.Item "Falha: $($_.Exception.Message)"
         }
     }
+    Save-Desfazer
 }
 
 function Remove-Bloatware {
@@ -632,8 +1348,32 @@ function Repair-Sistema {
 function Export-Relatorio {
     $os = Get-CimInstance Win32_OperatingSystem
     $nota = Get-Nota
-    $corNota = if ($nota -ge 80) { '#2e7d32' } elseif ($nota -ge 50) { '#ef6c00' } else { '#c62828' }
+    $notaDes = Get-Nota -Desempenho
+    $cor = { param($n) if ($n -ge 80) { '#2e7d32' } elseif ($n -ge 50) { '#ef6c00' } else { '#c62828' } }
     $enc = { param($t) [System.Net.WebUtility]::HtmlEncode([string]$t) }
+
+    $blocoNotas = "<div class='notas'>"
+    if (-not $script:AuditoriaParcial) { $blocoNotas += "<div>Seguranca<span class='nota' style='color:$(& $cor $nota)'>$nota/100</span></div>" }
+    $blocoNotas += "<div>Desempenho<span class='nota' style='color:$(& $cor $notaDes)'>$notaDes/100</span></div></div>"
+    if ($script:Hardware) { $blocoNotas += "<div class='sub'>$(& $enc $script:Hardware)</div>" }
+
+    $tabProc = ''
+    if ($script:Medicao -and $script:Medicao.Processos) {
+        $lp = foreach ($p in ($script:Medicao.Processos | Sort-Object RAMMB -Descending | Select-Object -First 10)) {
+            "<tr><td>$(& $enc $p.Processo)</td><td>$($p.Instancias)</td><td>$($p.CPU)%</td><td>$($p.RAMMB) MB</td></tr>"
+        }
+        $tabProc = "<h2>Processos que mais consomem memoria (no momento da medicao)</h2><table><tr><th>Processo</th><th>Instancias</th><th>CPU</th><th>Memoria</th></tr>$($lp -join '')</table>"
+    }
+    $tabIni = ''
+    if ($script:Inicializacao) {
+        $li = foreach ($i in ($script:Inicializacao | Sort-Object @{ e = { -not $_.Ativo } }, Nome)) {
+            $sit = if (-not $i.Ativo) { 'Desativado' } elseif ($i.Essencial) { 'Ativo (essencial)' } elseif ($i.Dispensavel) { 'Ativo (dispensavel)' } else { 'Ativo' }
+            $cls = if ($i.Ativo -and $i.Dispensavel) { 'Alerta' } elseif (-not $i.Ativo) { 'OK' } else { 'Info' }
+            $mem = if ($i.MemoriaMB) { "$($i.MemoriaMB) MB" } else { '' }
+            "<tr class='$cls'><td>$(& $enc $i.Nome)</td><td>$sit</td><td>$(& $enc $i.Escopo)</td><td>$mem</td><td>$(& $enc $i.Comando)</td></tr>"
+        }
+        $tabIni = "<h2>Programas na inicializacao</h2><table><tr><th>Programa</th><th>Situacao</th><th>Escopo</th><th>Memoria</th><th>Comando</th></tr>$($li -join '')</table>"
+    }
 
     $linhas = foreach ($r in $script:Resultados) {
         "<tr class='$($r.Status)'><td>$(& $enc $r.Categoria)</td><td>$(& $enc $r.Item)</td><td><b>$($r.Status)</b></td><td>$(& $enc $r.Detalhe)</td></tr>"
@@ -648,18 +1388,21 @@ function Export-Relatorio {
 <style>
 body{font-family:Segoe UI,Arial,sans-serif;margin:24px;background:#f5f6f8;color:#222}
 h1{margin-bottom:4px}.sub{color:#666;margin-bottom:20px}
-.nota{display:inline-block;font-size:42px;font-weight:700;color:$corNota}
+.notas{display:flex;gap:32px;margin-bottom:8px}.nota{display:block;font-size:42px;font-weight:700}
 table{border-collapse:collapse;width:100%;background:#fff;margin-bottom:24px}
 th,td{padding:8px 10px;border-bottom:1px solid #e3e3e3;text-align:left;vertical-align:top;font-size:14px}
 th{background:#263238;color:#fff}
 tr.Critico td{background:#ffebee}tr.Alerta td{background:#fff8e1}tr.OK td{background:#f1f8e9}
+h2{margin-top:28px}
 </style></head><body>
-<h1>Relatorio de Seguranca - $env:COMPUTERNAME</h1>
+<h1>Relatorio de Seguranca e Desempenho - $env:COMPUTERNAME</h1>
 <div class="sub">$($os.Caption) build $($os.BuildNumber) | Usuario: $env:USERNAME | $(Get-Date -Format 'dd/MM/yyyy HH:mm')</div>
-<div>Nota de seguranca: <span class="nota">$nota/100</span></div>
+$blocoNotas
 <h2>Verificacoes</h2>
 <table><tr><th>Categoria</th><th>Item</th><th>Status</th><th>Detalhe</th></tr>$($linhas -join '')</table>
 $tabAcoes
+$tabProc
+$tabIni
 </body></html>
 "@
     $arqHtml = Join-Path $PastaSaida "relatorio_${env:COMPUTERNAME}_$Carimbo.html"
@@ -680,29 +1423,39 @@ function Show-Menu {
         Write-Host @"
 
  ============================================
-   WinSecCheck - Seguranca e Limpeza Windows
+   WinSecCheck - Seguranca, Desempenho e Limpeza
  ============================================
   1. Auditoria completa (somente leitura)
-  2. Auditoria + corrigir problemas
-  3. Remover aplicativos indesejados
-  4. Varredura rapida do Defender
-  5. Reparar sistema (DISM + SFC)
-  6. Limpar arquivos temporarios
-  7. Instalar atualizacoes do Windows
-  8. Executar TUDO (2 + 3 + 6)
+  2. Auditoria + corrigir problemas de seguranca
+  3. Diagnostico de lentidao + otimizar desempenho
+  4. Remover aplicativos indesejados
+  5. Limpeza avancada (temporarios, caches, Windows Update)
+  6. Otimizar discos (TRIM no SSD / desfragmentar HD)
+  7. Varredura rapida do Defender
+  8. Reparar sistema (DISM + SFC)
+  9. Instalar atualizacoes do Windows
+ 10. Desfazer otimizacoes de desempenho
+ 11. Executar TUDO (2 + 3 + 4 + 5)
   0. Sair
 "@ -ForegroundColor White
         $op = Read-Host 'Escolha'
         try {
             switch ($op) {
-                '1' { Invoke-Auditoria; Invoke-Item (Export-Relatorio) }
-                '2' { Invoke-Auditoria; New-PontoRestauracao; Invoke-Correcoes; Write-Host "`nReauditando..."; Invoke-Auditoria; Invoke-Item (Export-Relatorio) }
-                '3' { New-PontoRestauracao; Remove-Bloatware }
-                '4' { Write-Host 'Executando varredura...'; Update-MpSignature -ErrorAction SilentlyContinue; Start-MpScan -ScanType QuickScan; Write-Host 'Concluida.' -ForegroundColor Green }
-                '5' { Repair-Sistema }
-                '6' { Clear-ArquivosTemporarios }
-                '7' { Install-AtualizacoesWindows }
-                '8' { Invoke-Auditoria; New-PontoRestauracao; Invoke-Correcoes; Remove-Bloatware; Clear-ArquivosTemporarios; Write-Host "`nReauditando..."; Invoke-Auditoria; Invoke-Item (Export-Relatorio) }
+                '1'  { Invoke-Auditoria; Invoke-Item (Export-Relatorio) }
+                '2'  { Invoke-Auditoria; New-PontoRestauracao; Invoke-Correcoes -Escopo Seguranca; Write-Host "`nReauditando..."; Invoke-Auditoria; Invoke-Item (Export-Relatorio) }
+                '3'  { $rel = Invoke-OtimizacaoDesempenho; Invoke-Item ($rel | Select-Object -Last 1) }
+                '4'  { New-PontoRestauracao; Remove-Bloatware }
+                '5'  { Clear-ArquivosTemporarios }
+                '6'  { Optimize-Discos; Save-Desfazer }
+                '7'  { Write-Host 'Executando varredura...'; Update-MpSignature -ErrorAction SilentlyContinue; Start-MpScan -ScanType QuickScan; Write-Host 'Concluida.' -ForegroundColor Green }
+                '8'  { Repair-Sistema }
+                '9'  { Install-AtualizacoesWindows }
+                '10' { Undo-Otimizacoes }
+                '11' {
+                    Invoke-Auditoria; New-PontoRestauracao; Invoke-Correcoes -Escopo Todos; Remove-Bloatware
+                    if (-not $script:LimpezaFeita) { Clear-ArquivosTemporarios }
+                    Write-Host "`nReauditando..."; Invoke-Auditoria; Invoke-Item (Export-Relatorio)
+                }
                 '0' { }
                 default { Write-Host 'Opcao invalida.' -ForegroundColor Red }
             }
@@ -716,15 +1469,19 @@ try {
         'Menu'      { Show-Menu }
         'Auditoria' { Invoke-Auditoria; [void](Export-Relatorio) }
         'Corrigir'  {
-            Invoke-Auditoria; New-PontoRestauracao; Invoke-Correcoes
+            $esc = if ($OtimizarDesempenho) { 'Todos' } else { 'Seguranca' }
+            Invoke-Auditoria; New-PontoRestauracao; Invoke-Correcoes -Escopo $esc
             if ($RemoverBloatware) { Remove-Bloatware }
             Invoke-Auditoria; [void](Export-Relatorio)
         }
         'Completo'  {
-            Invoke-Auditoria; New-PontoRestauracao; Invoke-Correcoes
-            Remove-Bloatware; Clear-ArquivosTemporarios
+            Invoke-Auditoria; New-PontoRestauracao; Invoke-Correcoes -Escopo Todos
+            Remove-Bloatware
+            if (-not $script:LimpezaFeita) { Clear-ArquivosTemporarios }
             Invoke-Auditoria; [void](Export-Relatorio)
         }
+        'Desempenho' { [void](Invoke-OtimizacaoDesempenho) }
+        'Desfazer'   { Undo-Otimizacoes }
     }
 } finally {
     Stop-Transcript | Out-Null
