@@ -70,7 +70,11 @@ Com `-Forcar`, so sao desativados na inicializacao os programas da lista
 
 ## Execucao pelo Tactical RMM (como SYSTEM)
 
-Cadastre o `WinSecCheck.ps1` no Script Manager (PowerShell, timeout 1800 s) em vez de usar o instalador.
+Cadastre no Scripts Manager (PowerShell, timeout 1800 s) o carregador `tactical/WinSecCheck-Tactical.ps1`.
+Ele baixa o `WinSecCheck.ps1` do GitHub a cada execucao: atualizou o repositorio, o Tactical ja usa a
+versao nova, sem reenviar arquivo. Use `-Ref main` (padrao, sempre a ultima versao) ou `-Ref v2.0.0`
+(versao congelada). Preencha `$ImpressaoDigitalLions` no carregador assim que houver certificado de
+assinatura de codigo: a partir dai so roda arquivo assinado pela Lions.
 
 - `-Modo Auditoria`: somente leitura, pode rodar a qualquer momento.
 - `-Modo Desempenho -Forcar`: aplica as otimizacoes sem perguntas.
