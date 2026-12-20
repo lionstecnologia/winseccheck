@@ -8,14 +8,17 @@ com varredura somente leitura para computadores que atuam como servidor.
 Em um PowerShell como Administrador:
 
 ```powershell
-irm https://raw.githubusercontent.com/lionstecnologia/winseccheck/main/install.ps1 | iex
+irm https://raw.githubusercontent.com/lionstecnologia/winseccheck/v2.0.0/install.ps1 | iex
 ```
 
 Com parametros:
 
 ```powershell
-& ([scriptblock]::Create((irm https://raw.githubusercontent.com/lionstecnologia/winseccheck/main/install.ps1))) -Modo Desempenho
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/lionstecnologia/winseccheck/v2.0.0/install.ps1))) -Modo Desempenho
 ```
+
+O instalador baixa sempre a versao da tag indicada e so executa se o SHA256
+do arquivo conferir com o hash gravado no `install.ps1`.
 
 O instalador detecta Windows Server (ou estacao com banco de dados/compartilhamentos)
 e executa o `WinSecServer.ps1`, que nao altera nada.
@@ -56,6 +59,7 @@ o DISM de limpeza e reduz a medicao para 5 s), `-RemoverBloatware`, `-SemPontoRe
 | Efeitos visuais para desempenho (mantem fontes suavizadas e miniaturas) | `-Modo Desfazer` |
 | Limitar CPU das varreduras agendadas do Defender a 30% | `-Modo Desfazer` |
 | Reativar otimizacao automatica de unidades, TRIM/desfragmentacao | `-Modo Desfazer` |
+| Politicas de memoria: Edge sem Startup Boost e sem segundo plano, Widgets, Recall, sugestoes da web na busca, gravacao do Game Bar | `-Modo Desfazer` |
 | Arquivo de paginacao automatico (quando estava desativado) | Manual |
 | Limpeza avancada | Nao se aplica (arquivos descartaveis) |
 
@@ -63,6 +67,26 @@ Os valores originais ficam em `C:\ProgramData\WinSecCheck\desfazer_*.json`.
 A Lixeira so e esvaziada com confirmacao e nunca com `-Forcar`.
 Com `-Forcar`, so sao desativados na inicializacao os programas da lista
 `$InicializacaoDispensavel`; antivirus, drivers e acesso remoto nunca sao tocados.
+
+## Execucao pelo Tactical RMM (como SYSTEM)
+
+Cadastre o `WinSecCheck.ps1` no Script Manager (PowerShell, timeout 1800 s) em vez de usar o instalador.
+
+- `-Modo Auditoria`: somente leitura, pode rodar a qualquer momento.
+- `-Modo Desempenho -Forcar`: aplica as otimizacoes sem perguntas.
+- Sem `-Forcar`, nada que dependa de confirmacao e alterado (o script nao fica esperando resposta).
+- Inicializacao, programas por usuario e efeitos visuais sao tratados em todos os usuarios com sessao aberta (HKEY_USERS), nao no perfil do SYSTEM.
+- Com `-Forcar` ou como SYSTEM, se o ponto de restauracao falhar o script para antes de qualquer alteracao.
+- Agentes Wazuh, Tactical, MeshCentral, VPN e backup nunca sao desativados na inicializacao.
+
+Codigos de saida: `0` concluido, `1` erro, `2` menu pedido sem usuario.
+
+## Publicar uma nova versao
+
+1. Atualize `$Versao` no `WinSecCheck.ps1`.
+2. Calcule os hashes: `Get-FileHash .\WinSecCheck.ps1, .\WinSecServer.ps1 -Algorithm SHA256`.
+3. Grave os hashes e a nova tag em `install.ps1` (`$Versao`, `$HashEsperado`, `$HashServidor`) e no comando deste README.
+4. Faca o commit e crie a tag (ex.: `v2.0.1`). Nao edite os arquivos pela interface web depois da tag.
 
 ## Servidor (WinSecServer.ps1)
 

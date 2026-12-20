@@ -1,20 +1,25 @@
 # =====================================================================
 #  WinSecCheck - Instalador remoto
-#  Uso:   irm https://raw.githubusercontent.com/lionstecnologia/winseccheck/main/install.ps1 | iex
+#  Uso:   irm https://raw.githubusercontent.com/lionstecnologia/winseccheck/v2.0.0/install.ps1 | iex
 #  Com parametros:
-#         & ([scriptblock]::Create((irm https://raw.githubusercontent.com/lionstecnologia/winseccheck/main/install.ps1))) -Modo Auditoria
+#         & ([scriptblock]::Create((irm https://raw.githubusercontent.com/lionstecnologia/winseccheck/v2.0.0/install.ps1))) -Modo Auditoria
+#  Clientes gerenciados: cadastre o WinSecCheck.ps1 no Script Manager do Tactical RMM em vez de usar este instalador.
 # =====================================================================
 & {
     $ErrorActionPreference = 'Stop'
 
-    # ---- AJUSTE ESTES ENDERECOS APOS PUBLICAR NO GITHUB ----
-    $UrlInstalador = 'https://raw.githubusercontent.com/lionstecnologia/winseccheck/main/install.ps1'
-    $UrlScript     = 'https://raw.githubusercontent.com/lionstecnologia/winseccheck/main/WinSecCheck.ps1'
-    $HashEsperado  = ''   # Opcional: SHA256 do WinSecCheck.ps1 (recomendado)
+    # ---- VERSAO PUBLICADA (tag do GitHub) E HASHES SHA256 ----
+    # A cada nova versao: crie a tag no GitHub, atualize $Versao e os dois hashes
+    # (Get-FileHash .\WinSecCheck.ps1 -Algorithm SHA256). Nunca aponte para 'main':
+    # um commit novo (ou uma conta comprometida) mudaria o que roda nos clientes.
+    $Versao        = 'v2.0.0'
+    $Base          = "https://raw.githubusercontent.com/lionstecnologia/winseccheck/$Versao"
+    $UrlInstalador = "$Base/install.ps1"
+    $UrlScript     = "$Base/WinSecCheck.ps1"
+    $HashEsperado  = '7A4BC50A5C9AD3BD9E6EBA882EEF148305DDD13FF4ABDD1F126966FAACB0686F'
+    $UrlServidor   = "$Base/WinSecServer.ps1"
+    $HashServidor  = 'E879289F0F894963DCC04AEA9F8A1E45BD26DA387A0A46D27CBE0480FFD77E98'
     # ---------------------------------------------------------
-
-    $UrlServidor   = 'https://raw.githubusercontent.com/lionstecnologia/winseccheck/main/WinSecServer.ps1'
-    $HashServidor  = ''   # Opcional: SHA256 do WinSecServer.ps1
 
     $Destino      = Join-Path $env:ProgramData 'WinSecCheck\app\WinSecCheck.ps1'
     $ArgsRepassar = @($args)
@@ -84,14 +89,19 @@
         return
     }
 
-    # ---- Verificacao de integridade ----
-    if ($HashEsperado) {
-        $hash = (Get-FileHash -Path $Destino -Algorithm SHA256).Hash
-        if ($hash -ne $HashEsperado.ToUpper()) {
-            Remove-Item $Destino -Force
-            Write-Host 'ATENCAO: o arquivo baixado nao confere com o hash esperado. Execucao cancelada.' -ForegroundColor Red
-            return
-        }
+    # ---- Verificacao de integridade (obrigatoria) ----
+    if ($HashEsperado -notmatch '^[0-9a-fA-F]{64}$') {
+        Remove-Item $Destino -Force -ErrorAction SilentlyContinue
+        Write-Host 'ATENCAO: instalador sem hash SHA256 configurado. Execucao cancelada.' -ForegroundColor Red
+        return
+    }
+    $hash = (Get-FileHash -Path $Destino -Algorithm SHA256).Hash
+    if ($hash -ne $HashEsperado.ToUpper()) {
+        Remove-Item $Destino -Force
+        Write-Host "ATENCAO: o arquivo baixado nao confere com o hash da versao $Versao. Execucao cancelada." -ForegroundColor Red
+        Write-Host "  Esperado: $($HashEsperado.ToUpper())" -ForegroundColor Red
+        Write-Host "  Obtido:   $hash" -ForegroundColor Red
+        return
     }
 
     $erros = $null
@@ -104,6 +114,6 @@
     Unblock-File -Path $Destino -ErrorAction SilentlyContinue
 
     # ---- Execucao (sempre no Windows PowerShell 5.1) ----
-    Write-Host 'Iniciando WinSecCheck...' -ForegroundColor Green
+    Write-Host "Iniciando WinSecCheck $Versao (hash conferido)..." -ForegroundColor Green
     & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $Destino @ArgsSemFlag
 } @args

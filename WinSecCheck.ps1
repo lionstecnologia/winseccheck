@@ -60,6 +60,15 @@ param(
     [string]$PastaSaida = "$env:ProgramData\WinSecCheck"
 )
 
+$Versao = '2.0.0'
+
+# Codigos de saida (para Tactical RMM / tarefa agendada):
+#   0 = concluido   1 = erro   2 = modo interativo sem usuario (use -Modo ... -Forcar)
+$script:CodigoSaida = 0
+
+# Executando como SYSTEM (Tactical RMM, tarefa agendada): sem usuario para responder perguntas
+$script:ComoSystem = ([Security.Principal.WindowsIdentity]::GetCurrent().User.Value -eq 'S-1-5-18')
+
 # =====================================================================
 #  CONFIGURACAO (ajuste conforme a politica da sua empresa)
 # =====================================================================
@@ -90,7 +99,13 @@ $InicializacaoEssencial = @(
     '*Bitdefender*', '*Sophos*', '*Avast*', '*AVG*', '*Norton*', '*Trend Micro*', '*SentinelOne*',
     '*CrowdStrike*', '*Malwarebytes*', '*Realtek*', '*RtkAud*', '*igfx*', '*Intel*', '*NVIDIA*',
     '*AMD*', '*Radeon*', '*Synaptics*', '*ETD*', '*Elan*', '*Waves*', '*Dolby*', '*ctfmon*',
-    '*AnyDesk*', '*TeamViewer*', '*RustDesk*', '*VPN*', '*FortiClient*', '*OneDrive*', '*VMware*'
+    '*AnyDesk*', '*TeamViewer*', '*RustDesk*', '*VPN*', '*FortiClient*', '*OneDrive*', '*VMware*',
+    # Agentes de monitoramento e gestao da Lions
+    '*wazuh*', '*ossec*', '*tacticalrmm*', '*Tactical RMM*', '*tacticalagent*', '*MeshAgent*', '*MeshCentral*', '*GLPI*',
+    # Acesso remoto, VPN corporativa e backup
+    '*GlobalProtect*', '*AnyConnect*', '*OpenVPN*', '*WireGuard*', '*Veeam*', '*Acronis*', '*Backup*',
+    # Ferramentas de trabalho
+    '*MSTeams*', '*ms-teams*', '*Outlook*'
 )
 
 # Programas comuns que podem ser desativados na inicializacao sem prejuizo (abrem quando o usuario usar)
@@ -107,7 +122,7 @@ $GuidEquilibrado    = '381b4222-f694-41f0-9685-ff5bb260df2e'
 $GuidAltoDesempenho = '8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c'
 
 # Correcoes que pertencem ao escopo de desempenho
-$IdsDesempenho = @('PlanoEnergia', 'EfeitosVisuais', 'Inicializacao', 'OtimizarDisco', 'DefenderCPU', 'Pagefile', 'LimpezaTemp')
+$IdsDesempenho = @('PlanoEnergia', 'EfeitosVisuais', 'Inicializacao', 'OtimizarDisco', 'DefenderCPU', 'Pagefile', 'LimpezaTemp', 'PoliticasMemoria')
 
 # Apps da Store considerados indesejados (aceita curingas)
 $BloatwareAppx = @(
@@ -115,10 +130,10 @@ $BloatwareAppx = @(
     'Microsoft.GetHelp', 'Microsoft.Getstarted', 'Microsoft.MicrosoftOfficeHub',
     'Microsoft.MicrosoftSolitaireCollection', 'Microsoft.People', 'Microsoft.SkypeApp',
     'Microsoft.WindowsFeedbackHub', 'Microsoft.WindowsMaps', 'Microsoft.MixedReality.Portal',
-    'Microsoft.ZuneMusic', 'Microsoft.ZuneVideo', 'Microsoft.549981C3F5F10',
+    'Microsoft.ZuneVideo', 'Microsoft.549981C3F5F10',
     'Microsoft.XboxApp', 'Microsoft.XboxGamingOverlay', 'Microsoft.XboxGameOverlay',
-    'Microsoft.XboxSpeechToTextOverlay', 'Microsoft.Xbox.TCUI', 'Microsoft.GamingApp',
-    'Microsoft.PowerAutomateDesktop', 'Microsoft.Todos', 'Microsoft.3DBuilder',
+    'Microsoft.XboxSpeechToTextOverlay', 'Microsoft.GamingApp',
+    'Microsoft.PowerAutomateDesktop', 'Microsoft.3DBuilder', 'Microsoft.Windows.DevHome',
     'Microsoft.Microsoft3DViewer', 'Microsoft.Print3D', 'Microsoft.OneConnect',
     'MicrosoftTeams', 'Clipchamp.Clipchamp', 'MicrosoftCorporationII.MicrosoftFamily',
     'king.com.*', '*CandyCrush*', 'SpotifyAB.SpotifyMusic', 'Disney.*', 'Facebook.*',
@@ -132,7 +147,22 @@ $AppxProtegidos = @(
     'Microsoft.WindowsCalculator', 'Microsoft.Windows.Photos', 'Microsoft.WindowsNotepad',
     'Microsoft.WindowsTerminal', 'Microsoft.SecHealthUI', 'Microsoft.VCLibs*', 'Microsoft.NET*',
     'Microsoft.UI.Xaml*', 'Microsoft.WindowsAppRuntime*', 'Microsoft.Paint', 'Microsoft.ScreenSketch',
-    'Microsoft.XboxIdentityProvider', 'Microsoft.HEIFImageExtension', 'Microsoft.WebMediaExtensions'
+    'Microsoft.XboxIdentityProvider', 'Microsoft.HEIFImageExtension', 'Microsoft.WebMediaExtensions',
+    # Uso corporativo e suporte (geram chamado se removidos)
+    'MSTeams', 'Microsoft.OutlookForWindows', 'Microsoft.Office.*', 'MicrosoftCorporationII.QuickAssist',
+    'Microsoft.ZuneMusic', 'Microsoft.Todos', 'Microsoft.WindowsCamera', 'Microsoft.WindowsAlarms',
+    'Microsoft.WindowsSoundRecorder', 'Microsoft.Xbox.TCUI', 'Microsoft.*ImageExtension*', 'Microsoft.*VideoExtension*'
+)
+
+# Politicas que reduzem processos em segundo plano (RAM). Reversiveis pelo -Modo Desfazer.
+$PoliticasMemoria = @(
+    @{ Caminho = 'HKLM:\SOFTWARE\Policies\Microsoft\Edge'; Nome = 'StartupBoostEnabled'; Valor = 0; Desc = 'Edge: Startup Boost desligado (processos ficam na memoria com o Edge fechado)' }
+    @{ Caminho = 'HKLM:\SOFTWARE\Policies\Microsoft\Edge'; Nome = 'BackgroundModeEnabled'; Valor = 0; Desc = 'Edge: nao continua rodando depois de fechado' }
+    @{ Caminho = 'HKLM:\SOFTWARE\Policies\Microsoft\Dsh'; Nome = 'AllowNewsAndInterests'; Valor = 0; Desc = 'Widgets/Noticias desligados' }
+    @{ Caminho = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\WindowsAI'; Nome = 'DisableAIDataAnalysis'; Valor = 1; Desc = 'Recall: captura de tela desligada' }
+    @{ Caminho = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\CloudContent'; Nome = 'DisableConsumerAccountStateContent'; Valor = 1; Desc = 'Sem conteudo promocional da conta' }
+    @{ Caminho = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\Explorer'; Nome = 'DisableSearchBoxSuggestions'; Valor = 1; Desc = 'Busca do Iniciar sem resultados da web' }
+    @{ Caminho = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\GameDVR'; Nome = 'AllowGameDVR'; Valor = 0; Desc = 'Gravacao em segundo plano do Game Bar desligada' }
 )
 
 # Programas Win32 que merecem revisao manual (nao sao removidos automaticamente)
@@ -186,6 +216,11 @@ function Add-Acao([string]$Acao, [string]$Resultado) {
 
 function Confirmar([string]$Mensagem) {
     if ($Forcar) { return $true }
+    if ($script:ComoSystem) {
+        # Sem usuario para responder: nao altera nada que dependa de confirmacao
+        Write-Host "  [SEM CONFIRMACAO] $Mensagem -> Nao (executando como SYSTEM sem -Forcar)" -ForegroundColor DarkYellow
+        return $false
+    }
     $r = Read-Host "$Mensagem [S/N]"
     return ($r -match '^(s|sim|y|yes)$')
 }
@@ -197,6 +232,29 @@ function Get-RegValor([string]$Caminho, [string]$Nome) {
 function Set-RegValor([string]$Caminho, [string]$Nome, $Valor, [string]$Tipo = 'DWord') {
     if (-not (Test-Path $Caminho)) { New-Item -Path $Caminho -Force | Out-Null }
     New-ItemProperty -Path $Caminho -Name $Nome -Value $Valor -PropertyType $Tipo -Force | Out-Null
+}
+
+# ---- Perfis de usuario carregados (HKEY_USERS) ----
+# Como SYSTEM (Tactical RMM) ou elevado com outra conta de administrador, o HKCU NAO e o do
+# usuario do computador. Por isso inicializacao, programas por usuario e efeitos visuais
+# sao lidos e alterados em cada perfil carregado em HKEY_USERS.
+if (-not (Get-PSDrive -Name HKU -ErrorAction SilentlyContinue)) {
+    New-PSDrive -Name HKU -PSProvider Registry -Root HKEY_USERS | Out-Null
+}
+
+function Get-PerfisCarregados {
+    $perfis = foreach ($k in Get-ChildItem 'HKU:\' -ErrorAction SilentlyContinue) {
+        $sid = $k.PSChildName
+        if ($sid -notmatch '^S-1-5-21-[\d-]+$') { continue }   # ignora SYSTEM, servicos e *_Classes
+        $caminhoPerfil = Get-RegValor "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList\$sid" 'ProfileImagePath'
+        $nome = if ($caminhoPerfil) { Split-Path $caminhoPerfil -Leaf } else { $sid }
+        [pscustomobject]@{ Sid = $sid; Raiz = "HKU:\$sid"; Nome = $nome; PastaPerfil = $caminhoPerfil }
+    }
+    if (-not $perfis -and -not $script:ComoSystem) {
+        # Sem hives em HKU (incomum): usa o usuario atual
+        $perfis = [pscustomobject]@{ Sid = ''; Raiz = 'HKCU:'; Nome = $env:USERNAME; PastaPerfil = $env:USERPROFILE }
+    }
+    return @($perfis)
 }
 
 # ---- Registro de desfazer: toda otimizacao de desempenho guarda o valor original ----
@@ -629,13 +687,21 @@ function Test-InicializacaoAtiva([string]$Chave, [string]$Nome) {
 }
 
 function Get-ItensInicializacao {
-    $raizHKCU = 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved'
     $raizHKLM = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved'
     $fontes = @(
-        @{ Reg = 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run';             Aprov = "$raizHKCU\Run";   Escopo = 'Usuario atual' }
         @{ Reg = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run';             Aprov = "$raizHKLM\Run";   Escopo = 'Todos os usuarios' }
         @{ Reg = 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Run'; Aprov = "$raizHKLM\Run32"; Escopo = 'Todos os usuarios' }
     )
+    $pastas = @(
+        @{ Pasta = [Environment]::GetFolderPath('CommonStartup'); Aprov = "$raizHKLM\StartupFolder"; Escopo = 'Todos os usuarios' }
+    )
+    foreach ($u in Get-PerfisCarregados) {
+        $raizU = "$($u.Raiz)\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved"
+        $fontes += @{ Reg = "$($u.Raiz)\SOFTWARE\Microsoft\Windows\CurrentVersion\Run"; Aprov = "$raizU\Run"; Escopo = "Usuario $($u.Nome)" }
+        if ($u.PastaPerfil) {
+            $pastas += @{ Pasta = Join-Path $u.PastaPerfil 'AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Startup'; Aprov = "$raizU\StartupFolder"; Escopo = "Usuario $($u.Nome)" }
+        }
+    }
     $itens = New-Object System.Collections.Generic.List[object]
     foreach ($f in $fontes) {
         $k = Get-Item -LiteralPath $f.Reg -ErrorAction SilentlyContinue
@@ -645,10 +711,6 @@ function Get-ItensInicializacao {
             $itens.Add([pscustomobject]@{ Nome = $n; Comando = [string]$k.GetValue($n); Aprovacao = $f.Aprov; Escopo = $f.Escopo })
         }
     }
-    $pastas = @(
-        @{ Pasta = [Environment]::GetFolderPath('Startup');       Aprov = "$raizHKCU\StartupFolder"; Escopo = 'Usuario atual' }
-        @{ Pasta = [Environment]::GetFolderPath('CommonStartup'); Aprov = "$raizHKLM\StartupFolder"; Escopo = 'Todos os usuarios' }
-    )
     foreach ($p in $pastas) {
         if (-not $p.Pasta -or -not (Test-Path -LiteralPath $p.Pasta)) { continue }
         foreach ($a in Get-ChildItem -LiteralPath $p.Pasta -File -Force -ErrorAction SilentlyContinue | Where-Object { $_.Name -ne 'desktop.ini' }) {
@@ -865,7 +927,8 @@ function Test-Desempenho {
     }
 
     # ---- Efeitos visuais (relevante em equipamentos modestos) ----
-    $fx = Get-RegValor 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\VisualEffects' 'VisualFXSetting'
+    $perfilFx = @(Get-PerfisCarregados) | Select-Object -First 1
+    $fx = if ($perfilFx) { Get-RegValor "$($perfilFx.Raiz)\Software\Microsoft\Windows\CurrentVersion\Explorer\VisualEffects" 'VisualFXSetting' } else { $null }
     $modesto = ($ramGB -lt 7) -or ($tipoSistema -eq 'HDD') -or ($nucleos -le 2)
     if ($fx -in 2, 3) {
         Add-Resultado 'Desempenho' 'Efeitos visuais' 'OK' 'Ajustados para desempenho/personalizados'
@@ -935,6 +998,14 @@ function Test-Desempenho {
         }
     } catch {}
 
+    # ---- Processos em segundo plano controlados por politica (Edge, Widgets, Recall) ----
+    $faltando = @($PoliticasMemoria | Where-Object { (Get-RegValor $_.Caminho $_.Nome) -ne $_.Valor })
+    if ($faltando.Count -gt 0) {
+        Add-Resultado 'Desempenho' 'Processos em segundo plano' 'Alerta' ("$($faltando.Count) ajuste(s) pendente(s): " + (($faltando | ForEach-Object { $_.Desc }) -join '; ')) 'PoliticasMemoria'
+    } else {
+        Add-Resultado 'Desempenho' 'Processos em segundo plano' 'OK' 'Edge, Widgets e Recall sem processos desnecessarios'
+    }
+
     # ---- Arquivos descartaveis ----
     Write-Host '  Calculando espaco ocupado por temporarios e caches...' -ForegroundColor DarkGray
     $desc = Measure-ArquivosDescartaveis
@@ -963,15 +1034,29 @@ function Set-PlanoEnergia {
 }
 
 function Set-EfeitosVisuaisDesempenho {
-    # Desliga animacoes, sombras e transparencia; mantem fontes suavizadas e miniaturas
-    Set-RegValorComBackup 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\VisualEffects' 'VisualFXSetting' 3
-    Set-RegValorComBackup 'HKCU:\Control Panel\Desktop' 'UserPreferencesMask' ([byte[]](0x90, 0x12, 0x03, 0x80, 0x10, 0x00, 0x00, 0x00)) 'Binary'
-    Set-RegValorComBackup 'HKCU:\Control Panel\Desktop' 'FontSmoothing' '2' 'String'
-    Set-RegValorComBackup 'HKCU:\Control Panel\Desktop\WindowMetrics' 'MinAnimate' '0' 'String'
-    Set-RegValorComBackup 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced' 'TaskbarAnimations' 0
-    Set-RegValorComBackup 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize' 'EnableTransparency' 0
-    Set-RegValorComBackup 'HKCU:\Software\Microsoft\Windows\DWM' 'EnableAeroPeek' 0
-    Add-Acao 'Efeitos visuais' "Ajustados para desempenho (usuario $env:USERNAME; vale no proximo logon)"
+    # Desliga animacoes, sombras e transparencia; mantem fontes suavizadas e miniaturas.
+    # Aplica em cada usuario com sessao aberta (funciona tambem como SYSTEM).
+    $perfis = @(Get-PerfisCarregados)
+    if ($perfis.Count -eq 0) { Add-Acao 'Efeitos visuais' 'Nenhum usuario com sessao aberta: nada alterado'; return }
+    foreach ($u in $perfis) {
+        $r = $u.Raiz
+        Set-RegValorComBackup "$r\Software\Microsoft\Windows\CurrentVersion\Explorer\VisualEffects" 'VisualFXSetting' 3
+        Set-RegValorComBackup "$r\Control Panel\Desktop" 'UserPreferencesMask' ([byte[]](0x90, 0x12, 0x03, 0x80, 0x10, 0x00, 0x00, 0x00)) 'Binary'
+        Set-RegValorComBackup "$r\Control Panel\Desktop" 'FontSmoothing' '2' 'String'
+        Set-RegValorComBackup "$r\Control Panel\Desktop\WindowMetrics" 'MinAnimate' '0' 'String'
+        Set-RegValorComBackup "$r\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced" 'TaskbarAnimations' 0
+        Set-RegValorComBackup "$r\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize" 'EnableTransparency' 0
+        Set-RegValorComBackup "$r\Software\Microsoft\Windows\DWM" 'EnableAeroPeek' 0
+        Add-Acao 'Efeitos visuais' "Ajustados para desempenho (usuario $($u.Nome); vale no proximo logon)"
+    }
+}
+
+function Set-PoliticasMemoria {
+    foreach ($p in $PoliticasMemoria) {
+        if ((Get-RegValor $p.Caminho $p.Nome) -eq $p.Valor) { continue }
+        Set-RegValorComBackup $p.Caminho $p.Nome $p.Valor
+        Add-Acao 'Politica de memoria' $p.Desc
+    }
 }
 
 function Invoke-OtimizarInicializacao {
@@ -1047,9 +1132,9 @@ function Get-BloatwareInstalado {
 }
 
 function Get-Win32Suspeitos {
-    $chaves = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*',
-              'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*',
-              'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*'
+    $chaves = @('HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*',
+                'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*')
+    foreach ($u in Get-PerfisCarregados) { $chaves += "$($u.Raiz)\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*" }
     Get-ItemProperty $chaves -ErrorAction SilentlyContinue | Where-Object {
         $p = $_
         $p.DisplayName -and ($Win32Suspeitos | Where-Object { $p.DisplayName -like $_ })
@@ -1126,6 +1211,11 @@ function New-PontoRestauracao {
         Add-Acao 'Ponto de restauracao' 'Criado'
     } catch {
         Write-Warning "Nao foi possivel criar ponto de restauracao: $($_.Exception.Message)"
+        Add-Acao 'Ponto de restauracao' "Falha: $($_.Exception.Message)"
+        # Sem supervisao (-Forcar ou SYSTEM) nunca segue sem ponto de restauracao
+        if ($Forcar -or $script:ComoSystem) {
+            throw 'Ponto de restauracao nao criado: execucao cancelada antes de qualquer alteracao. Ative a Protecao do Sistema ou use -SemPontoRestauracao.'
+        }
         if (-not (Confirmar 'Continuar mesmo assim?')) { throw 'Cancelado pelo usuario.' }
     }
 }
@@ -1244,6 +1334,7 @@ function Invoke-Correcao([string]$Id) {
         '^OtimizarDisco$'  { Optimize-Discos; break }
         '^DefenderCPU$'    { Set-DefenderCargaCPU; break }
         '^Pagefile$'       { Set-PagefileAutomatico; break }
+        '^PoliticasMemoria$' { Set-PoliticasMemoria; break }
         '^Servico:(.+)$' {
             $n = $Matches[1]
             Set-Service -Name $n -StartupType Automatic -ErrorAction SilentlyContinue
@@ -1396,7 +1487,7 @@ tr.Critico td{background:#ffebee}tr.Alerta td{background:#fff8e1}tr.OK td{backgr
 h2{margin-top:28px}
 </style></head><body>
 <h1>Relatorio de Seguranca e Desempenho - $env:COMPUTERNAME</h1>
-<div class="sub">$($os.Caption) build $($os.BuildNumber) | Usuario: $env:USERNAME | $(Get-Date -Format 'dd/MM/yyyy HH:mm')</div>
+<div class="sub">$($os.Caption) build $($os.BuildNumber) | Usuario: $env:USERNAME | $(Get-Date -Format 'dd/MM/yyyy HH:mm') | WinSecCheck $Versao</div>
 $blocoNotas
 <h2>Verificacoes</h2>
 <table><tr><th>Categoria</th><th>Item</th><th>Status</th><th>Detalhe</th></tr>$($linhas -join '')</table>
@@ -1465,7 +1556,12 @@ function Show-Menu {
 
 Start-Transcript -Path $ArquivoLog -Append | Out-Null
 try {
-    switch ($Modo) {
+    Write-Host "WinSecCheck $Versao | modo: $Modo | $env:COMPUTERNAME" -ForegroundColor Cyan
+    if ($Modo -eq 'Menu' -and $script:ComoSystem) {
+        Write-Host 'Executando como SYSTEM: o menu precisa de um usuario. Use -Modo Auditoria, ou -Modo Desempenho/Corrigir/Completo com -Forcar.' -ForegroundColor Red
+        $script:CodigoSaida = 2
+    }
+    if ($script:CodigoSaida -eq 0) { switch ($Modo) {
         'Menu'      { Show-Menu }
         'Auditoria' { Invoke-Auditoria; [void](Export-Relatorio) }
         'Corrigir'  {
@@ -1482,7 +1578,13 @@ try {
         }
         'Desempenho' { [void](Invoke-OtimizacaoDesempenho) }
         'Desfazer'   { Undo-Otimizacoes }
-    }
+    } }
+} catch {
+    Write-Host "ERRO: $($_.Exception.Message)" -ForegroundColor Red
+    Add-Acao 'Execucao' "Interrompida: $($_.Exception.Message)"
+    if ($script:Desfazer.Count -gt 0) { Save-Desfazer }   # guarda o que ja foi alterado, para poder desfazer
+    $script:CodigoSaida = 1
 } finally {
     Stop-Transcript | Out-Null
 }
+exit $script:CodigoSaida
