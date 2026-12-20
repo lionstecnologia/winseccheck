@@ -289,7 +289,7 @@ function Undo-Otimizacoes {
     $arqs = @(Get-ChildItem -Path $PastaSaida -Filter 'desfazer_*.json' -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending)
     if ($arqs.Count -eq 0) { Write-Host '  Nenhuma otimizacao registrada para desfazer.' -ForegroundColor Green; return }
     $arq = $arqs[0]
-    if (-not $Forcar -and $arqs.Count -gt 1) {
+    if (-not $Forcar -and -not $script:ComoSystem -and $arqs.Count -gt 1) {
         for ($i = 0; $i -lt $arqs.Count; $i++) { Write-Host ("  {0}. {1}" -f ($i + 1), $arqs[$i].LastWriteTime.ToString('dd/MM/yyyy HH:mm')) }
         $esc = Read-Host 'Qual execucao desfazer? [1 = mais recente]'
         if ($esc -match '^\d+$' -and [int]$esc -ge 1 -and [int]$esc -le $arqs.Count) { $arq = $arqs[[int]$esc - 1] }

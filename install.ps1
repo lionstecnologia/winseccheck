@@ -16,7 +16,7 @@
     $Base          = "https://raw.githubusercontent.com/lionstecnologia/winseccheck/$Versao"
     $UrlInstalador = "$Base/install.ps1"
     $UrlScript     = "$Base/WinSecCheck.ps1"
-    $HashEsperado  = '7A4BC50A5C9AD3BD9E6EBA882EEF148305DDD13FF4ABDD1F126966FAACB0686F'
+    $HashEsperado  = 'CD6DBAE128931B56CD15C7899AA43DD560970B504E6455B7DF835ED2F65E53B6'
     $UrlServidor   = "$Base/WinSecServer.ps1"
     $HashServidor  = 'E879289F0F894963DCC04AEA9F8A1E45BD26DA387A0A46D27CBE0480FFD77E98'
     # ---------------------------------------------------------
