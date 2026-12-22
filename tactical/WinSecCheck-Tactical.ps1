@@ -50,6 +50,48 @@ $ArquivoScript = 'WinSecCheck.ps1'
 $PastaApp = Join-Path $env:ProgramData 'WinSecCheck\app'
 # ---------------------------------------------------------------------------
 
+# ---- Pastas de trabalho protegidas ----
+# Pastas em ProgramData aceitam arquivos criados por usuarios comuns. Como o script roda como
+# SYSTEM/Administrador, um arquivo plantado ali (script ou registro de desfazer) viraria
+# execucao com privilegio maximo. Por isso: so Administradores e SYSTEM acessam a pasta, e
+# arquivos sensiveis de outro dono sao descartados.
+$SidAdministradores = 'S-1-5-32-544'
+$SidSystem = 'S-1-5-18'
+
+function Get-DonoSid([string]$Caminho) {
+    (Get-Acl -LiteralPath $Caminho).GetOwner([Security.Principal.SecurityIdentifier]).Value
+}
+
+function Set-DonoAdministradores([string]$Caminho) {
+    $acl = Get-Acl -LiteralPath $Caminho
+    $acl.SetOwner((New-Object Security.Principal.SecurityIdentifier($SidAdministradores)))
+    Set-Acl -LiteralPath $Caminho -AclObject $acl
+}
+
+function Protect-Pasta([string]$Caminho, [string[]]$Sensiveis) {
+    New-Item -ItemType Directory -Path $Caminho -Force | Out-Null
+    $acl = New-Object Security.AccessControl.DirectorySecurity
+    $acl.SetAccessRuleProtection($true, $false)
+    $heranca = [Security.AccessControl.InheritanceFlags]'ContainerInherit, ObjectInherit'
+    foreach ($sid in $SidAdministradores, $SidSystem) {
+        $regra = New-Object Security.AccessControl.FileSystemAccessRule((New-Object Security.Principal.SecurityIdentifier($sid)), 'FullControl', $heranca, 'None', 'Allow')
+        $acl.AddAccessRule($regra)
+    }
+    $acl.SetOwner((New-Object Security.Principal.SecurityIdentifier($SidAdministradores)))
+    Set-Acl -LiteralPath $Caminho -AclObject $acl
+
+    $eu = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+    foreach ($f in $Sensiveis) {
+        foreach ($a in Get-ChildItem -LiteralPath $Caminho -Filter $f -File -Recurse -Force -ErrorAction SilentlyContinue) {
+            $dono = Get-DonoSid $a.FullName
+            if ($dono -notin $SidAdministradores, $SidSystem, $eu) {
+                Remove-Item -LiteralPath $a.FullName -Force
+                Write-Host "  [SEGURANCA] Removido $($a.Name): criado por outro usuario ($dono)." -ForegroundColor Yellow
+            }
+        }
+    }
+}
+
 function Get-UrlArquivo([string]$Canal, [string]$Versao, [string]$Arquivo) {
     $base = "https://github.com/$Repositorio/releases"
     if ($Versao) {
@@ -111,7 +153,7 @@ function Invoke-Carregador {
     }
     if ($PermitirSemAssinatura) { Write-Host 'AVISO: -PermitirSemAssinatura ativo (somente laboratorio). Assinatura NAO conferida.' }
 
-    New-Item -ItemType Directory -Path $PastaApp -Force | Out-Null
+    Protect-Pasta $PastaApp @('*.ps1')
     $destino = Join-Path $PastaApp $ArquivoScript
     # O nome temporario precisa terminar em .ps1: o Windows escolhe como conferir a assinatura pela extensao
     $novo = Join-Path $PastaApp ('novo_' + $ArquivoScript)

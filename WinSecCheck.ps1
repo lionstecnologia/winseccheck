@@ -185,7 +185,49 @@ $script:Resultados = New-Object System.Collections.Generic.List[object]
 $script:Acoes      = New-Object System.Collections.Generic.List[object]
 $Carimbo = Get-Date -Format 'yyyyMMdd_HHmmss'
 
-if (-not (Test-Path $PastaSaida)) { New-Item -ItemType Directory -Path $PastaSaida -Force | Out-Null }
+# ---- Pastas de trabalho protegidas ----
+# Pastas em ProgramData aceitam arquivos criados por usuarios comuns. Como o script roda como
+# SYSTEM/Administrador, um arquivo plantado ali (script ou registro de desfazer) viraria
+# execucao com privilegio maximo. Por isso: so Administradores e SYSTEM acessam a pasta, e
+# arquivos sensiveis de outro dono sao descartados.
+$SidAdministradores = 'S-1-5-32-544'
+$SidSystem = 'S-1-5-18'
+
+function Get-DonoSid([string]$Caminho) {
+    (Get-Acl -LiteralPath $Caminho).GetOwner([Security.Principal.SecurityIdentifier]).Value
+}
+
+function Set-DonoAdministradores([string]$Caminho) {
+    $acl = Get-Acl -LiteralPath $Caminho
+    $acl.SetOwner((New-Object Security.Principal.SecurityIdentifier($SidAdministradores)))
+    Set-Acl -LiteralPath $Caminho -AclObject $acl
+}
+
+function Protect-Pasta([string]$Caminho, [string[]]$Sensiveis) {
+    New-Item -ItemType Directory -Path $Caminho -Force | Out-Null
+    $acl = New-Object Security.AccessControl.DirectorySecurity
+    $acl.SetAccessRuleProtection($true, $false)
+    $heranca = [Security.AccessControl.InheritanceFlags]'ContainerInherit, ObjectInherit'
+    foreach ($sid in $SidAdministradores, $SidSystem) {
+        $regra = New-Object Security.AccessControl.FileSystemAccessRule((New-Object Security.Principal.SecurityIdentifier($sid)), 'FullControl', $heranca, 'None', 'Allow')
+        $acl.AddAccessRule($regra)
+    }
+    $acl.SetOwner((New-Object Security.Principal.SecurityIdentifier($SidAdministradores)))
+    Set-Acl -LiteralPath $Caminho -AclObject $acl
+
+    $eu = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+    foreach ($f in $Sensiveis) {
+        foreach ($a in Get-ChildItem -LiteralPath $Caminho -Filter $f -File -Recurse -Force -ErrorAction SilentlyContinue) {
+            $dono = Get-DonoSid $a.FullName
+            if ($dono -notin $SidAdministradores, $SidSystem, $eu) {
+                Remove-Item -LiteralPath $a.FullName -Force
+                Write-Host "  [SEGURANCA] Removido $($a.Name): criado por outro usuario ($dono)." -ForegroundColor Yellow
+            }
+        }
+    }
+}
+
+Protect-Pasta $PastaSaida @('desfazer_*.json')
 $ArquivoLog = Join-Path $PastaSaida "log_$Carimbo.txt"
 
 if ($PSVersionTable.PSEdition -eq 'Core') {
@@ -289,6 +331,7 @@ function Save-Desfazer {
     if ($script:Desfazer.Count -eq 0) { return }
     $arq = Join-Path $PastaSaida "desfazer_$Carimbo.json"
     ConvertTo-Json -InputObject @($script:Desfazer.ToArray()) -Depth 4 | Out-File -FilePath $arq -Encoding utf8
+    Set-DonoAdministradores $arq   # vale para qualquer administrador ou SYSTEM que desfizer depois
     Write-Host "  Alteracoes de desempenho registradas em $arq" -ForegroundColor DarkGray
     Write-Host '  Para reverter: menu "Desfazer otimizacoes" ou -Modo Desfazer' -ForegroundColor DarkGray
 }
