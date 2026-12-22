@@ -227,6 +227,13 @@ function Confirmar([string]$Mensagem) {
     return ($r -match '^(s|sim|y|yes)$')
 }
 
+# Get-WinEvent lanca erro que o -ErrorAction nao segura quando o log esta desativado ou
+# inacessivel ("The parameter is incorrect"). Sem eventos = lista vazia, nunca interrompe.
+function Get-EventosSeguro([hashtable]$Filtro) {
+    try { return @(Get-WinEvent -FilterHashtable $Filtro -ErrorAction Stop) }
+    catch { return @() }
+}
+
 function Get-RegValor([string]$Caminho, [string]$Nome) {
     try { return (Get-ItemProperty -Path $Caminho -Name $Nome -ErrorAction Stop).$Nome } catch { return $null }
 }
@@ -585,7 +592,7 @@ function Test-SaudeSistema {
         else { Add-Resultado 'Servicos' $s.DisplayName 'OK' 'Em execucao' }
     }
 
-    $quedas = @(Get-WinEvent -FilterHashtable @{ LogName = 'System'; Id = 41; ProviderName = 'Microsoft-Windows-Kernel-Power'; StartTime = (Get-Date).AddDays(-7) } -ErrorAction SilentlyContinue)
+    $quedas = @(Get-EventosSeguro @{ LogName = 'System'; Id = 41; ProviderName = 'Microsoft-Windows-Kernel-Power'; StartTime = (Get-Date).AddDays(-7) })
     if ($quedas.Count -gt 0) { Add-Resultado 'Saude' 'Desligamentos inesperados (7 dias)' 'Alerta' "$($quedas.Count) ocorrencia(s): verifique energia, drivers e temperatura" }
     else { Add-Resultado 'Saude' 'Desligamentos inesperados (7 dias)' 'OK' 'Nenhum' }
     # Programas de inicializacao: analisados em detalhe em Test-Desempenho
@@ -892,7 +899,7 @@ function Test-Desempenho {
         Add-Resultado 'Desempenho' 'Tempo de inicializacao' 'Info' 'Sem registros de diagnostico de inicializacao.'
     }
 
-    $lentos = @(Get-WinEvent -FilterHashtable @{ LogName = $logDiag; Id = 101, 102, 103; StartTime = (Get-Date).AddDays(-30) } -ErrorAction SilentlyContinue)
+    $lentos = @(Get-EventosSeguro @{ LogName = $logDiag; Id = 101, 102, 103; StartTime = (Get-Date).AddDays(-30) })
     if ($lentos.Count -gt 0) {
         $agr = $lentos | ForEach-Object {
             $dados = @{}
@@ -963,7 +970,7 @@ function Test-Desempenho {
         }
     } catch {}
 
-    $errosDisco = @(Get-WinEvent -FilterHashtable @{ LogName = 'System'; Id = 7, 11, 51, 55, 129, 153; StartTime = (Get-Date).AddDays(-30) } -ErrorAction SilentlyContinue |
+    $errosDisco = @(Get-EventosSeguro @{ LogName = 'System'; Id = 7, 11, 51, 55, 129, 153; StartTime = (Get-Date).AddDays(-30) } |
                     Where-Object { $_.ProviderName -match '^(disk|Ntfs|stor|iaStor|nvme)' })
     if ($errosDisco.Count -gt 0) {
         Add-Resultado 'Desempenho' 'Erros de disco (30 dias)' 'Alerta' "$($errosDisco.Count) evento(s) de erro/timeout: disco, cabo ou controladora com problema causam travamentos. Faca backup e teste o disco."

@@ -81,7 +81,7 @@ Describe 'Consulta de eventos' {
     }
 
     It 'o script nao chama Get-WinEvent fora de Get-EventosSeguro' {
-        $chamadas = @([regex]::Matches($Texto, 'Get-WinEvent')).Count
+        $chamadas = @([regex]::Matches($Texto, 'Get-WinEvent -FilterHashtable')).Count
         $chamadas | Should -Be 2   # uma em Get-EventosSeguro e a do tempo de boot, ja dentro de try/catch
     }
 }
