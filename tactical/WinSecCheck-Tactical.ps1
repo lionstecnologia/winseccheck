@@ -113,7 +113,8 @@ function Invoke-Carregador {
 
     New-Item -ItemType Directory -Path $PastaApp -Force | Out-Null
     $destino = Join-Path $PastaApp $ArquivoScript
-    $novo = "$destino.novo"
+    # O nome temporario precisa terminar em .ps1: o Windows escolhe como conferir a assinatura pela extensao
+    $novo = Join-Path $PastaApp ('novo_' + $ArquivoScript)
     [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
 
     $origem = $null
