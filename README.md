@@ -8,17 +8,17 @@ com varredura somente leitura para computadores que atuam como servidor.
 Em um PowerShell como Administrador:
 
 ```powershell
-irm https://raw.githubusercontent.com/lionstecnologia/winseccheck/v2.0.0/install.ps1 | iex
+irm https://github.com/lionstecnologia/winseccheck/releases/latest/download/install.ps1 | iex
 ```
 
 Com parametros:
 
 ```powershell
-& ([scriptblock]::Create((irm https://raw.githubusercontent.com/lionstecnologia/winseccheck/v2.0.0/install.ps1))) -Modo Desempenho
+& ([scriptblock]::Create((irm https://github.com/lionstecnologia/winseccheck/releases/latest/download/install.ps1))) -Modo Desempenho
 ```
 
-O instalador baixa sempre a versao da tag indicada e so executa se o SHA256
-do arquivo conferir com o hash gravado no `install.ps1`.
+O instalador baixa da ultima release estavel e so executa se o arquivo estiver
+assinado com o certificado interno da Lions (impressao digital gravada no `install.ps1`).
 
 O instalador detecta Windows Server (ou estacao com banco de dados/compartilhamentos)
 e executa o `WinSecServer.ps1`, que nao altera nada.
@@ -70,27 +70,15 @@ Com `-Forcar`, so sao desativados na inicializacao os programas da lista
 
 ## Execucao pelo Tactical RMM (como SYSTEM)
 
-Cadastre no Scripts Manager (PowerShell, timeout 1800 s) o carregador `tactical/WinSecCheck-Tactical.ps1`.
-Ele baixa o `WinSecCheck.ps1` do GitHub a cada execucao: atualizou o repositorio, o Tactical ja usa a
-versao nova, sem reenviar arquivo. Use `-Ref main` (padrao, sempre a ultima versao) ou `-Ref v2.0.0`
-(versao congelada). Preencha `$ImpressaoDigitalLions` no carregador assim que houver certificado de
-assinatura de codigo: a partir dai so roda arquivo assinado pela Lions.
+Use o carregador assinado `WinSecCheck-Tactical.ps1` (baixe dos Assets da release). Cadastro, argumentos,
+aneis de implantacao, reversao e codigos de saida: [docs/tactical.md](docs/tactical.md).
 
-- `-Modo Auditoria`: somente leitura, pode rodar a qualquer momento.
-- `-Modo Desempenho -Forcar`: aplica as otimizacoes sem perguntas.
-- Sem `-Forcar`, nada que dependa de confirmacao e alterado (o script nao fica esperando resposta).
-- Inicializacao, programas por usuario e efeitos visuais sao tratados em todos os usuarios com sessao aberta (HKEY_USERS), nao no perfil do SYSTEM.
-- Com `-Forcar` ou como SYSTEM, se o ponto de restauracao falhar o script para antes de qualquer alteracao.
-- Agentes Wazuh, Tactical, MeshCentral, VPN e backup nunca sao desativados na inicializacao.
+## Desenvolvimento e publicacao
 
-Codigos de saida: `0` concluido, `1` erro, `2` menu pedido sem usuario.
-
-## Publicar uma nova versao
-
-1. Atualize `$Versao` no `WinSecCheck.ps1`.
-2. Calcule os hashes: `Get-FileHash .\WinSecCheck.ps1, .\WinSecServer.ps1 -Algorithm SHA256`.
-3. Grave os hashes e a nova tag em `install.ps1` (`$Versao`, `$HashEsperado`, `$HashServidor`) e no comando deste README.
-4. Faca o commit e crie a tag (ex.: `v2.0.1`). Nao edite os arquivos pela interface web depois da tag.
+- Toda mudanca por pull request; o check `ci` (Windows PowerShell 5.1, PSScriptAnalyzer e Pester) precisa passar.
+- Nova versao: tag `vX.Y.Z` na `main` -> testes -> assinatura com aprovacao no ambiente `assinatura` ->
+  release pre-release (canal piloto) -> promover a estavel.
+- Contexto e regras para o Claude: [CLAUDE.md](CLAUDE.md). Fases do projeto: [docs/projeto](docs/projeto/README.md).
 
 ## Servidor (WinSecServer.ps1)
 
