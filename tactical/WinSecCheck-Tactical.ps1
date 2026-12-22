@@ -1,110 +1,156 @@
 <#
 .SYNOPSIS
-    Carregador do WinSecCheck para o Tactical RMM.
+    Carregador do WinSecCheck para o Tactical RMM (Lions Tecnologia).
 
 .DESCRIPTION
     Cadastre ESTE arquivo uma unica vez no Scripts Manager do Tactical. A cada execucao ele
-    baixa o WinSecCheck.ps1 do GitHub (branch ou tag em -Ref), confere a integridade e executa
-    com os argumentos recebidos. Atualizou o repositorio? Nao precisa reenviar nada ao Tactical.
+    baixa o WinSecCheck.ps1 de uma release do GitHub, confere a assinatura Authenticode do
+    certificado da Lions e so entao executa, repassando os demais argumentos.
 
-    Seguranca:
-      - Com $ImpressaoDigitalLions preenchida, so executa o arquivo se ele estiver assinado
-        (Authenticode) pelo certificado de assinatura de codigo da Lions. Recomendado.
-      - Sem ela, executa o que estiver no GitHub naquele momento: quem tiver acesso de escrita
-        ao repositorio passa a executar codigo como SYSTEM em todos os clientes.
-      - Se o download falhar, usa a ultima copia baixada (que ja passou pela mesma checagem).
+    - Baixa de releases, nunca do codigo-fonte: o fonte nao e assinado.
+    - Recusa arquivo sem assinatura, alterado depois de assinado ou assinado por outro
+      certificado. Nesses casos nada e executado (codigo de saida 1).
+    - Se o GitHub estiver fora do ar, usa a ultima copia baixada, conferida da mesma forma.
 
-.PARAMETER Ref
-    Branch ou tag do GitHub. 'main' acompanha sempre a ultima versao; uma tag (ex.: v2.0.0)
-    congela a versao ate voce trocar o argumento no Tactical.
+.PARAMETER Canal
+    estavel (padrao): ultima release estavel. piloto: release mais nova, inclusive pre-release.
+
+.PARAMETER Versao
+    Versao fixa, ex.: v2.0.0. Tem prioridade sobre o canal. Use para voltar uma versao.
+
+.PARAMETER PermitirSemAssinatura
+    Somente laboratorio: executa sem conferir assinatura. Nunca use em clientes.
 
 .EXAMPLE
     Script Arguments no Tactical:
       -Modo Auditoria
-      -Modo Desempenho -Forcar
-      -Ref v2.0.0 -Modo Desfazer -Forcar
+      -Canal piloto -Modo Desempenho -Forcar
+      -Versao v2.0.0 -Modo Desfazer -Forcar
+
+.NOTES
+    Codigos de saida: os do WinSecCheck (0 concluido, 1 erro, 2 menu sem usuario);
+    1 tambem quando o carregador recusa ou nao consegue obter o script.
 #>
-# Script simples (sem [CmdletBinding]): tudo que nao for -Ref fica em $args e e repassado
-# ao WinSecCheck.ps1, por exemplo -Modo Desempenho -Forcar.
+# Script simples (sem [CmdletBinding]): argumentos que nao sao do carregador ficam em $args
+# e sao repassados ao WinSecCheck.ps1, por exemplo -Modo Desempenho -Forcar.
 param(
-    [string]$Ref = 'main'
+    [ValidateSet('estavel', 'piloto')]
+    [string]$Canal = 'estavel',
+    [string]$Versao = '',
+    [switch]$PermitirSemAssinatura
 )
 $ArgumentosWinSecCheck = @($args)
-
-$ErrorActionPreference = 'Stop'
 
 # ---- CONFIGURACAO ----------------------------------------------------------
 $Repositorio = 'lionstecnologia/winseccheck'
 # Impressao digital (thumbprint) do certificado de assinatura de codigo da Lions.
-# Deixe vazia so enquanto o certificado nao existir.
+# Enquanto estiver vazia, o carregador recusa executar (exceto -PermitirSemAssinatura).
 $ImpressaoDigitalLions = ''
+$ArquivoScript = 'WinSecCheck.ps1'
+$PastaApp = Join-Path $env:ProgramData 'WinSecCheck\app'
 # ---------------------------------------------------------------------------
 
-$Pasta   = Join-Path $env:ProgramData 'WinSecCheck\app'
-$Destino = Join-Path $Pasta 'WinSecCheck.ps1'
-$Novo    = "$Destino.novo"
-$Url     = "https://raw.githubusercontent.com/$Repositorio/$Ref/WinSecCheck.ps1"
+function Get-UrlArquivo([string]$Canal, [string]$Versao, [string]$Arquivo) {
+    $base = "https://github.com/$Repositorio/releases"
+    if ($Versao) {
+        if ($Versao -notmatch '^v\d+\.\d+\.\d+$') { throw "Versao invalida: '$Versao' (use o formato v2.0.0)" }
+        return "$base/download/$Versao/$Arquivo"
+    }
+    if ($Canal -eq 'piloto') {
+        $rel = @(Invoke-RestMethod -Uri "https://api.github.com/repos/$Repositorio/releases?per_page=1" -UseBasicParsing -TimeoutSec 30 -ErrorAction Stop)
+        $tag = $rel[0].tag_name
+        if (-not $tag -or $tag -notmatch '^v\d+\.\d+\.\d+$') { throw 'Nenhuma release valida encontrada no canal piloto.' }
+        return "$base/download/$tag/$Arquivo"
+    }
+    return "$base/latest/download/$Arquivo"
+}
 
-function Test-Arquivo([string]$Caminho) {
-    # Sintaxe valida
+function Test-Sintaxe([string]$Caminho) {
     $erros = $null
     [void][System.Management.Automation.Language.Parser]::ParseFile($Caminho, [ref]$null, [ref]$erros)
     if ($erros -and $erros.Count -gt 0) { return "erro de sintaxe: $($erros[0].Message)" }
+    return $null
+}
 
-    if (-not $ImpressaoDigitalLions) { return $null }
+# Devolve $null quando o arquivo pode ser executado; senao, o motivo da recusa.
+function Test-AssinaturaLions([string]$Caminho, [string]$Impressao) {
+    $esperada = ($Impressao -replace '\s', '').ToUpper()
+    if (-not $esperada) { return 'impressao digital da Lions nao configurada' }
+    $problema = Test-Sintaxe $Caminho
+    if ($problema) { return $problema }
 
-    # Assinatura: precisa existir, nao pode ter sido alterada e tem de ser do certificado da Lions.
-    # 'NotTrusted'/'UnknownError' sao aceitos so porque o certificado pode ser interno (sem CA publica);
-    # a confianca vem da impressao digital conferida abaixo.
     $sig = Get-AuthenticodeSignature -FilePath $Caminho
+    if ($sig.Status -eq 'NotSigned' -or -not $sig.SignerCertificate) { return "sem assinatura ($($sig.Status))" }
+    # NotTrusted/UnknownError: a cadeia nao chega a uma CA publica (certificado interno).
+    # A confianca vem da impressao digital conferida abaixo. Qualquer outro status recusa.
     if ($sig.Status -notin 'Valid', 'NotTrusted', 'UnknownError') { return "assinatura invalida ($($sig.Status))" }
-    if (-not $sig.SignerCertificate) { return 'arquivo sem assinatura' }
-    if ($sig.SignerCertificate.Thumbprint -ne $ImpressaoDigitalLions.Replace(' ', '').ToUpper()) {
+    if ($sig.SignerCertificate.Thumbprint -ne $esperada) {
         return "assinado por outro certificado ($($sig.SignerCertificate.Subject))"
     }
     return $null
 }
 
+function Test-ArquivoPermitido([string]$Caminho) {
+    if ($PermitirSemAssinatura) { return Test-Sintaxe $Caminho }
+    return Test-AssinaturaLions $Caminho $ImpressaoDigitalLions
+}
+
+# Executa o WinSecCheck num Windows PowerShell 5.1 separado e devolve o codigo de saida.
+function Invoke-WinSecCheck([string]$Caminho, [string[]]$Argumentos) {
+    $ps = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+    $lista = @('-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', $Caminho) + @($Argumentos)
+    & $ps @lista | Out-Host
+    return [int]$LASTEXITCODE
+}
+
+# Fluxo completo. Mensagens vao para o host (o Tactical as captura); devolve so o codigo de saida.
+function Invoke-Carregador {
+    if (-not $ImpressaoDigitalLions -and -not $PermitirSemAssinatura) {
+        Write-Host 'ERRO: impressao digital da Lions nao configurada no carregador. Nada foi executado.'
+        return 1
+    }
+    if ($PermitirSemAssinatura) { Write-Host 'AVISO: -PermitirSemAssinatura ativo (somente laboratorio). Assinatura NAO conferida.' }
+
+    New-Item -ItemType Directory -Path $PastaApp -Force | Out-Null
+    $destino = Join-Path $PastaApp $ArquivoScript
+    $novo = "$destino.novo"
+    [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+
+    $origem = $null
+    try {
+        $url = Get-UrlArquivo $Canal $Versao $ArquivoScript
+        Invoke-WebRequest -Uri $url -OutFile $novo -UseBasicParsing -TimeoutSec 120 -ErrorAction Stop
+        $origem = $url
+    } catch {
+        Remove-Item $novo -Force -ErrorAction SilentlyContinue
+        Write-Host "AVISO: nao foi possivel obter o script do GitHub ($($_.Exception.Message))."
+    }
+
+    if ($origem) {
+        $problema = Test-ArquivoPermitido $novo
+        if ($problema) {
+            Remove-Item $novo -Force -ErrorAction SilentlyContinue
+            Write-Host "ERRO: arquivo baixado recusado: $problema. Nada foi executado."
+            return 1
+        }
+        Move-Item $novo $destino -Force
+    } else {
+        if (-not (Test-Path $destino)) { Write-Host 'ERRO: sem copia local para usar. Nada foi executado.'; return 1 }
+        $problema = Test-ArquivoPermitido $destino
+        if ($problema) { Write-Host "ERRO: copia local recusada: $problema. Nada foi executado."; return 1 }
+        $origem = "copia local de $((Get-Item $destino).LastWriteTime.ToString('dd/MM/yyyy HH:mm'))"
+    }
+
+    $hash = (Get-FileHash $destino -Algorithm SHA256).Hash
+    Write-Host "WinSecCheck: $origem | SHA256 $hash"
+    return (Invoke-WinSecCheck $destino $ArgumentosWinSecCheck)
+}
+
 if ($env:WINSECCHECK_TESTE -eq '1') { return }
 
 try {
-    New-Item -ItemType Directory -Path $Pasta -Force | Out-Null
-    [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
-
-    if (-not $ImpressaoDigitalLions) {
-        Write-Output 'AVISO: sem verificacao de assinatura. Executando o que estiver no GitHub agora.'
-    }
-
-    $baixou = $false
-    try {
-        Invoke-WebRequest -Uri $Url -OutFile $Novo -UseBasicParsing -TimeoutSec 60
-        $problema = Test-Arquivo $Novo
-        if ($problema) {
-            Remove-Item $Novo -Force
-            Write-Output "ERRO: arquivo baixado de '$Ref' recusado: $problema. Nada foi executado."
-            exit 1
-        }
-        Move-Item $Novo $Destino -Force
-        $baixou = $true
-    } catch {
-        Remove-Item $Novo -Force -ErrorAction SilentlyContinue
-        Write-Output "AVISO: nao foi possivel baixar de $Url ($($_.Exception.Message))."
-    }
-
-    if (-not $baixou) {
-        if (-not (Test-Path $Destino)) { Write-Output 'ERRO: sem copia local para usar. Nada foi executado.'; exit 1 }
-        $problema = Test-Arquivo $Destino
-        if ($problema) { Write-Output "ERRO: copia local recusada: $problema. Nada foi executado."; exit 1 }
-        Write-Output "Usando a ultima copia baixada ($((Get-Item $Destino).LastWriteTime.ToString('dd/MM/yyyy HH:mm')))."
-    }
-
-    $hash = (Get-FileHash $Destino -Algorithm SHA256).Hash
-    Write-Output "WinSecCheck de '$Ref' | SHA256 $hash"
-
-    $psArgs = @('-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', $Destino) + @($ArgumentosWinSecCheck)
-    & "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" @psArgs
-    exit $LASTEXITCODE
+    exit (Invoke-Carregador)
 } catch {
-    Write-Output "ERRO: $($_.Exception.Message)"
+    Write-Host "ERRO: $($_.Exception.Message)"
     exit 1
 }
