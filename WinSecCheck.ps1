@@ -1586,7 +1586,7 @@ try {
         'Desfazer'   { Undo-Otimizacoes }
     } }
 } catch {
-    Write-Host "ERRO: $($_.Exception.Message)" -ForegroundColor Red
+    Write-Host "ERRO: $($_.Exception.Message) (linha $($_.InvocationInfo.ScriptLineNumber): $($_.InvocationInfo.Line.Trim()))" -ForegroundColor Red
     Add-Acao 'Execucao' "Interrompida: $($_.Exception.Message)"
     if ($script:Desfazer.Count -gt 0) { Save-Desfazer }   # guarda o que ja foi alterado, para poder desfazer
     $script:CodigoSaida = 1
