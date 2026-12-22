@@ -227,7 +227,20 @@ function Protect-Pasta([string]$Caminho, [string[]]$Sensiveis) {
     }
 }
 
-Protect-Pasta $PastaSaida @('desfazer_*.json')
+# Protege a pasta de saida quando ela e do WinSecCheck (padrao em ProgramData) ou foi criada agora.
+# Pasta que ja existia em outro lugar (ex.: -PastaSaida C:\ por engano) nao tem as permissoes alteradas.
+function Initialize-PastaSaida([string]$Caminho) {
+    $cheio = [IO.Path]::GetFullPath($Caminho).TrimEnd('\')
+    $nossa = [IO.Path]::GetFullPath((Join-Path $env:ProgramData 'WinSecCheck')).TrimEnd('\')
+    $dentroDaNossa = ($cheio -eq $nossa) -or $cheio.StartsWith("$nossa\", [StringComparison]::OrdinalIgnoreCase)
+    if ($dentroDaNossa -or -not (Test-Path -LiteralPath $cheio)) {
+        Protect-Pasta $cheio @('desfazer_*.json')
+    } else {
+        New-Item -ItemType Directory -Path $cheio -Force | Out-Null
+        Write-Warning "Pasta de saida '$cheio' ja existia fora de $nossa : permissoes NAO alteradas. Registros de desfazer nela nao ficam protegidos."
+    }
+}
+Initialize-PastaSaida $PastaSaida
 $ArquivoLog = Join-Path $PastaSaida "log_$Carimbo.txt"
 
 if ($PSVersionTable.PSEdition -eq 'Core') {
