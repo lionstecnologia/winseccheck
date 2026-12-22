@@ -298,7 +298,8 @@ function Undo-Otimizacoes {
     }
     if (-not (Confirmar "Desfazer as otimizacoes de $($arq.LastWriteTime.ToString('dd/MM/yyyy HH:mm'))?")) { return }
 
-    $itens = @(Get-Content -LiteralPath $arq.FullName -Raw | ConvertFrom-Json)
+    # No PowerShell 5.1 o ConvertFrom-Json devolve a lista inteira como UM objeto; o ForEach-Object a desmonta
+    $itens = @(Get-Content -LiteralPath $arq.FullName -Raw | ConvertFrom-Json | ForEach-Object { $_ })
     [array]::Reverse($itens)
     foreach ($d in $itens) {
         try {

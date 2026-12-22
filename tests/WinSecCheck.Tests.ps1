@@ -99,12 +99,14 @@ Describe 'Desfazer' {
 Describe 'Integracao: auditoria somente leitura' {
     It 'termina com codigo 0 e gera relatorio HTML e CSV' {
         $pasta = Join-Path $TestDrive 'auditoria'
-        $p = Start-Process powershell.exe -PassThru -WindowStyle Hidden -ArgumentList @(
+        $log = Join-Path $TestDrive 'auditoria.out'
+        $p = Start-Process powershell.exe -PassThru -WindowStyle Hidden -RedirectStandardOutput $log -RedirectStandardError "$log.err" -ArgumentList @(
             '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
             '-File', $Alvo, '-Modo', 'Auditoria', '-Rapido', '-PastaSaida', $pasta)
         $null = $p.Handle   # sem isto o ExitCode pode vir vazio
         if (-not $p.WaitForExit(900000)) { $p.Kill(); throw 'auditoria passou de 15 minutos' }
-        $p.ExitCode | Should -Be 0
+        $saida = ((Get-Content $log, "$log.err" -ErrorAction SilentlyContinue) | Select-Object -Last 25) -join ' | '
+        $p.ExitCode | Should -Be 0 -Because $saida
         @(Get-ChildItem $pasta -Filter 'relatorio_*.html').Count | Should -Be 1
         @(Get-ChildItem $pasta -Filter 'relatorio_*.csv').Count | Should -Be 1
     }
