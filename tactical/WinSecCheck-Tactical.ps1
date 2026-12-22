@@ -65,6 +65,8 @@ function Test-Arquivo([string]$Caminho) {
     return $null
 }
 
+if ($env:WINSECCHECK_TESTE -eq '1') { return }
+
 try {
     New-Item -ItemType Directory -Path $Pasta -Force | Out-Null
     [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
