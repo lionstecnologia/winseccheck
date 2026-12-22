@@ -38,7 +38,9 @@
         Reverte as otimizacoes de desempenho registradas na ultima execucao.
 
 .NOTES
-    Efeitos visuais sao aplicados ao usuario que executa o script (HKCU).
+    Efeitos visuais, inicializacao e programas por usuario sao tratados em
+    todos os perfis carregados (HKEY_USERS), inclusive quando executado como
+    SYSTEM pelo Tactical RMM.
     Com -Forcar, so sao desativados na inicializacao os programas da lista
     $InicializacaoDispensavel; os demais exigem confirmacao.
 
@@ -1553,6 +1555,9 @@ function Show-Menu {
         } catch { Write-Host "Erro: $($_.Exception.Message)" -ForegroundColor Red }
     } while ($op -ne '0')
 }
+
+# Testes (Pester): com WINSECCHECK_TESTE=1 o script so define funcoes e configuracao.
+if ($env:WINSECCHECK_TESTE -eq '1') { return }
 
 Start-Transcript -Path $ArquivoLog -Append | Out-Null
 try {
