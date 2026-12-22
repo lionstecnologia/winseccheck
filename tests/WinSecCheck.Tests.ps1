@@ -153,3 +153,25 @@ Describe 'Pasta de saida protegida' {
         $script:Desfazer.Clear()
     }
 }
+
+Describe 'Initialize-PastaSaida' {
+    It 'protege pasta nova' {
+        $p = Join-Path $TestDrive ('nova' + [guid]::NewGuid().ToString('N'))
+        Initialize-PastaSaida $p
+        (Get-Acl -LiteralPath $p).AreAccessRulesProtected | Should -BeTrue
+    }
+    It 'nao altera permissoes de pasta existente fora de ProgramData\WinSecCheck' {
+        $p = Join-Path $TestDrive ('existente' + [guid]::NewGuid().ToString('N'))
+        New-Item -ItemType Directory -Path $p | Out-Null
+        Initialize-PastaSaida $p
+        (Get-Acl -LiteralPath $p).AreAccessRulesProtected | Should -BeFalse
+    }
+    It 'protege pasta existente dentro de ProgramData\WinSecCheck' {
+        $p = Join-Path $env:ProgramData ('WinSecCheck\teste' + [guid]::NewGuid().ToString('N'))
+        New-Item -ItemType Directory -Path $p -Force | Out-Null
+        try {
+            Initialize-PastaSaida $p
+            (Get-Acl -LiteralPath $p).AreAccessRulesProtected | Should -BeTrue
+        } finally { Remove-Item $p -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+}
