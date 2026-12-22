@@ -124,3 +124,32 @@ Describe 'Integracao: auditoria somente leitura' {
         @(Get-ChildItem $pasta -Filter 'relatorio_*.csv').Count | Should -Be 1
     }
 }
+
+Describe 'Pasta de saida protegida' {
+    It 'so Administradores e SYSTEM tem acesso, sem heranca, dono Administradores' {
+        $acl = Get-Acl -LiteralPath $Saida
+        $acl.AreAccessRulesProtected | Should -BeTrue
+        $acl.GetOwner([Security.Principal.SecurityIdentifier]).Value | Should -Be 'S-1-5-32-544'
+        $sids = @($acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier]) | ForEach-Object { $_.IdentityReference.Value } | Sort-Object -Unique)
+        ($sids -join ',') | Should -Be 'S-1-5-18,S-1-5-32-544'
+    }
+
+    It 'remove arquivo de desfazer criado por outro usuario' {
+        $plantado = Join-Path $Saida 'desfazer_plantado.json'
+        $legitimo = Join-Path $Saida 'desfazer_legitimo.json'
+        Set-Content $plantado '[]'; Set-Content $legitimo '[]'
+        Mock Get-DonoSid { 'S-1-5-32-545' } -ParameterFilter { $Caminho -like '*plantado*' }
+        Protect-Pasta $Saida @('desfazer_*.json')
+        Test-Path $plantado | Should -BeFalse
+        Test-Path $legitimo | Should -BeTrue
+    }
+
+    It 'arquivo de desfazer gravado fica com dono Administradores' {
+        $script:Desfazer.Clear()
+        $script:Desfazer.Add([pscustomobject]@{ Tipo = 'Registro'; Caminho = 'HKCU:\Software\X'; Nome = 'Y'; Existia = $false; Valor = $null; TipoValor = 'DWord' })
+        Save-Desfazer
+        $arq = Get-ChildItem $Saida -Filter 'desfazer_2*.json' | Select-Object -First 1
+        (Get-Acl -LiteralPath $arq.FullName).GetOwner([Security.Principal.SecurityIdentifier]).Value | Should -Be 'S-1-5-32-544'
+        $script:Desfazer.Clear()
+    }
+}

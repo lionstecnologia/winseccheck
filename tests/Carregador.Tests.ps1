@@ -135,3 +135,32 @@ Describe 'Invoke-WinSecCheck' {
         (Get-Content $saida) | Should -Be 'C:\Pasta X'
     }
 }
+
+Describe 'Pasta do carregador protegida' {
+    BeforeEach {
+        $PastaApp = Join-Path $TestDrive ("prot" + [guid]::NewGuid().ToString('N'))
+        $ImpressaoDigitalLions = $CertA.Thumbprint
+        $Canal = 'estavel'; $Versao = ''; $PermitirSemAssinatura = $false
+        $ArgumentosWinSecCheck = @()
+        $script:Origem = New-ScriptTeste (Join-Path $TestDrive 'origemP.ps1') $CertA
+        Mock Invoke-WinSecCheck { 0 }
+        Mock Invoke-WebRequest { Copy-Item $script:Origem $OutFile -Force }
+    }
+
+    It 'apos executar, so Administradores e SYSTEM tem acesso a pasta' {
+        Invoke-Carregador | Should -Be 0
+        $acl = Get-Acl -LiteralPath $PastaApp
+        $acl.AreAccessRulesProtected | Should -BeTrue
+        $sids = @($acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier]) | ForEach-Object { $_.IdentityReference.Value } | Sort-Object -Unique)
+        ($sids -join ',') | Should -Be 'S-1-5-18,S-1-5-32-544'
+    }
+
+    It 'copia local criada por outro usuario e descartada e nao executa' {
+        New-Item -ItemType Directory -Path $PastaApp -Force | Out-Null
+        [void](New-ScriptTeste (Join-Path $PastaApp 'WinSecCheck.ps1') $CertA)
+        Mock Get-DonoSid { 'S-1-5-32-545' } -ParameterFilter { $Caminho -like '*WinSecCheck.ps1' }
+        Mock Invoke-WebRequest { throw 'sem rede' }
+        Invoke-Carregador | Should -Be 1
+        Should -Invoke Invoke-WinSecCheck -Times 0
+    }
+}
