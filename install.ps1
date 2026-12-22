@@ -1,28 +1,86 @@
 # =====================================================================
-#  WinSecCheck - Instalador remoto
-#  Uso:   irm https://raw.githubusercontent.com/lionstecnologia/winseccheck/v2.0.0/install.ps1 | iex
+#  WinSecCheck - Instalador para atendimento manual
+#  Uso (PowerShell como Administrador):
+#         irm https://github.com/lionstecnologia/winseccheck/releases/latest/download/install.ps1 | iex
 #  Com parametros:
-#         & ([scriptblock]::Create((irm https://raw.githubusercontent.com/lionstecnologia/winseccheck/v2.0.0/install.ps1))) -Modo Auditoria
-#  Clientes gerenciados: cadastre o WinSecCheck.ps1 no Script Manager do Tactical RMM em vez de usar este instalador.
+#         & ([scriptblock]::Create((irm https://github.com/lionstecnologia/winseccheck/releases/latest/download/install.ps1))) -Modo Auditoria
+#
+#  So executa o WinSecCheck/WinSecServer se a assinatura for do certificado da Lions.
+#  Limite: este instalador chega por "irm | iex" e nao tem a propria assinatura conferida.
+#  Clientes gerenciados usam o carregador do Tactical (tactical/WinSecCheck-Tactical.ps1).
 # =====================================================================
 & {
     $ErrorActionPreference = 'Stop'
 
-    # ---- VERSAO PUBLICADA (tag do GitHub) E HASHES SHA256 ----
-    # A cada nova versao: crie a tag no GitHub, atualize $Versao e os dois hashes
-    # (Get-FileHash .\WinSecCheck.ps1 -Algorithm SHA256). Nunca aponte para 'main':
-    # um commit novo (ou uma conta comprometida) mudaria o que roda nos clientes.
-    $Versao        = 'v2.0.0'
-    $Base          = "https://raw.githubusercontent.com/lionstecnologia/winseccheck/$Versao"
+    # ---- CONFIGURACAO ----
+    $Base = 'https://github.com/lionstecnologia/winseccheck/releases/latest/download'
     $UrlInstalador = "$Base/install.ps1"
-    $UrlScript     = "$Base/WinSecCheck.ps1"
-    $HashEsperado  = 'CD6DBAE128931B56CD15C7899AA43DD560970B504E6455B7DF835ED2F65E53B6'
-    $UrlServidor   = "$Base/WinSecServer.ps1"
-    $HashServidor  = 'E879289F0F894963DCC04AEA9F8A1E45BD26DA387A0A46D27CBE0480FFD77E98'
-    # ---------------------------------------------------------
+    $UrlScript = "$Base/WinSecCheck.ps1"
+    $UrlServidor = "$Base/WinSecServer.ps1"
+    # Impressao digital (thumbprint) do certificado de assinatura de codigo da Lions.
+    $ImpressaoDigitalLions = ''
+    $SidAdministradores = 'S-1-5-32-544'
+    $SidSystem = 'S-1-5-18'
+    # ----------------------
 
-    $Destino      = Join-Path $env:ProgramData 'WinSecCheck\app\WinSecCheck.ps1'
+    function Get-DonoSid([string]$Caminho) {
+        (Get-Acl -LiteralPath $Caminho).GetOwner([Security.Principal.SecurityIdentifier]).Value
+    }
+    function Set-DonoAdministradores([string]$Caminho) {
+        $acl = Get-Acl -LiteralPath $Caminho
+        $acl.SetOwner((New-Object Security.Principal.SecurityIdentifier($SidAdministradores)))
+        Set-Acl -LiteralPath $Caminho -AclObject $acl
+    }
+    function Protect-Pasta([string]$Caminho, [string[]]$Sensiveis) {
+        New-Item -ItemType Directory -Path $Caminho -Force | Out-Null
+        $acl = New-Object Security.AccessControl.DirectorySecurity
+        $acl.SetAccessRuleProtection($true, $false)
+        $heranca = [Security.AccessControl.InheritanceFlags]'ContainerInherit, ObjectInherit'
+        foreach ($sid in $SidAdministradores, $SidSystem) {
+            $regra = New-Object Security.AccessControl.FileSystemAccessRule((New-Object Security.Principal.SecurityIdentifier($sid)), 'FullControl', $heranca, 'None', 'Allow')
+            $acl.AddAccessRule($regra)
+        }
+        $acl.SetOwner((New-Object Security.Principal.SecurityIdentifier($SidAdministradores)))
+        Set-Acl -LiteralPath $Caminho -AclObject $acl
+
+        $eu = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+        foreach ($f in $Sensiveis) {
+            foreach ($a in Get-ChildItem -LiteralPath $Caminho -Filter $f -File -Recurse -Force -ErrorAction SilentlyContinue) {
+                $dono = Get-DonoSid $a.FullName
+                if ($dono -notin $SidAdministradores, $SidSystem, $eu) {
+                    Remove-Item -LiteralPath $a.FullName -Force
+                    Write-Host "  [SEGURANCA] Removido $($a.Name): criado por outro usuario ($dono)." -ForegroundColor Yellow
+                }
+            }
+        }
+    }
+    function Test-Sintaxe([string]$Caminho) {
+        $erros = $null
+        [void][System.Management.Automation.Language.Parser]::ParseFile($Caminho, [ref]$null, [ref]$erros)
+        if ($erros -and $erros.Count -gt 0) { return "erro de sintaxe: $($erros[0].Message)" }
+        return $null
+    }
+    function Test-AssinaturaLions([string]$Caminho, [string]$Impressao) {
+        $esperada = ($Impressao -replace '\s', '').ToUpper()
+        if (-not $esperada) { return 'impressao digital da Lions nao configurada' }
+        $problema = Test-Sintaxe $Caminho
+        if ($problema) { return $problema }
+
+        $sig = Get-AuthenticodeSignature -FilePath $Caminho
+        if ($sig.Status -eq 'NotSigned' -or -not $sig.SignerCertificate) { return "sem assinatura ($($sig.Status))" }
+        # NotTrusted/UnknownError: a cadeia nao chega a uma CA publica (certificado interno).
+        # A confianca vem da impressao digital conferida abaixo. Qualquer outro status recusa.
+        if ($sig.Status -notin 'Valid', 'NotTrusted', 'UnknownError') { return "assinatura invalida ($($sig.Status))" }
+        if ($sig.SignerCertificate.Thumbprint -ne $esperada) {
+            return "assinado por outro certificado ($($sig.SignerCertificate.Subject))"
+        }
+        return $null
+    }
+
+    $Pasta        = Join-Path $env:ProgramData 'WinSecCheck\app'
+    $Destino      = Join-Path $Pasta 'WinSecCheck.ps1'
     $ArgsRepassar = @($args)
+    $SemAssinatura = $ArgsRepassar -contains '-PermitirSemAssinatura'
 
     # TLS 1.2 (necessario em Windows/PowerShell mais antigos)
     [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
@@ -70,50 +128,49 @@
             }
         }
     }
-    $ArgsSemFlag = @($ArgsRepassar | Where-Object { $_ -notin '-Servidor', '-Estacao' })
+    $ArgsSemFlag = @($ArgsRepassar | Where-Object { $_ -notin '-Servidor', '-Estacao', '-PermitirSemAssinatura' })
+
+    if (-not $ImpressaoDigitalLions -and -not $SemAssinatura) {
+        Write-Host 'ATENCAO: impressao digital da Lions nao configurada neste instalador. Execucao cancelada.' -ForegroundColor Red
+        return
+    }
 
     # Servidor: baixa e executa a varredura de servidor (WinSecServer.ps1)
     if ($modoServidor) {
         $UrlScript    = $UrlServidor
-        $HashEsperado = $HashServidor
-        $Destino      = Join-Path $env:ProgramData 'WinSecCheck\app\WinSecServer.ps1'
+        $Destino      = Join-Path $Pasta 'WinSecServer.ps1'
     }
 
-    # ---- Download do script principal (como arquivo, sem corromper) ----
-    New-Item -ItemType Directory -Path (Split-Path $Destino) -Force | Out-Null
+    # ---- Download para arquivo temporario (.ps1, para a assinatura poder ser conferida) ----
+    Protect-Pasta $Pasta @('*.ps1')
+    $Novo = Join-Path $Pasta ('novo_' + (Split-Path $Destino -Leaf))
     Write-Host "Baixando $(Split-Path $Destino -Leaf)..." -ForegroundColor Cyan
     try {
-        Invoke-WebRequest -Uri $UrlScript -OutFile $Destino -UseBasicParsing
+        Invoke-WebRequest -Uri $UrlScript -OutFile $Novo -UseBasicParsing
     } catch {
+        Remove-Item $Novo -Force -ErrorAction SilentlyContinue
         Write-Host "Falha no download: $($_.Exception.Message)" -ForegroundColor Red
         return
     }
 
-    # ---- Verificacao de integridade (obrigatoria) ----
-    if ($HashEsperado -notmatch '^[0-9a-fA-F]{64}$') {
-        Remove-Item $Destino -Force -ErrorAction SilentlyContinue
-        Write-Host 'ATENCAO: instalador sem hash SHA256 configurado. Execucao cancelada.' -ForegroundColor Red
+    # ---- Verificacao: assinatura da Lions (ou so sintaxe com -PermitirSemAssinatura) ----
+    if ($SemAssinatura) {
+        Write-Host 'AVISO: -PermitirSemAssinatura ativo (somente laboratorio). Assinatura NAO conferida.' -ForegroundColor Yellow
+        $problema = Test-Sintaxe $Novo
+    } else {
+        $problema = Test-AssinaturaLions $Novo $ImpressaoDigitalLions
+    }
+    if ($problema) {
+        Remove-Item $Novo -Force -ErrorAction SilentlyContinue
+        Write-Host "ATENCAO: arquivo baixado recusado: $problema. Execucao cancelada." -ForegroundColor Red
         return
     }
-    $hash = (Get-FileHash -Path $Destino -Algorithm SHA256).Hash
-    if ($hash -ne $HashEsperado.ToUpper()) {
-        Remove-Item $Destino -Force
-        Write-Host "ATENCAO: o arquivo baixado nao confere com o hash da versao $Versao. Execucao cancelada." -ForegroundColor Red
-        Write-Host "  Esperado: $($HashEsperado.ToUpper())" -ForegroundColor Red
-        Write-Host "  Obtido:   $hash" -ForegroundColor Red
-        return
-    }
-
-    $erros = $null
-    [void][System.Management.Automation.Language.Parser]::ParseFile($Destino, [ref]$null, [ref]$erros)
-    if ($erros) {
-        Write-Host "Arquivo baixado com erro de sintaxe (linha $($erros[0].Extent.StartLineNumber)): $($erros[0].Message)" -ForegroundColor Red
-        return
-    }
+    Move-Item $Novo $Destino -Force
 
     Unblock-File -Path $Destino -ErrorAction SilentlyContinue
 
     # ---- Execucao (sempre no Windows PowerShell 5.1) ----
-    Write-Host "Iniciando WinSecCheck $Versao (hash conferido)..." -ForegroundColor Green
+    $verificacao = if ($SemAssinatura) { 'SEM conferir assinatura' } else { 'assinatura da Lions conferida' }
+    Write-Host "Iniciando $(Split-Path $Destino -Leaf) ($verificacao)..." -ForegroundColor Green
     & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $Destino @ArgsSemFlag
 } @args
