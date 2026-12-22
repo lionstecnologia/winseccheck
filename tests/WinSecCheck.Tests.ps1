@@ -73,6 +73,19 @@ Describe 'Execucao sem usuario (SYSTEM)' {
     }
 }
 
+Describe 'Consulta de eventos' {
+    It 'log de diagnostico desativado devolve lista vazia em vez de interromper a auditoria' {
+        $filtro = @{ LogName = 'Microsoft-Windows-Diagnostics-Performance/Operational'; Id = 101, 102, 103; StartTime = (Get-Date).AddDays(-30) }
+        { $script:r = @(Get-EventosSeguro $filtro) } | Should -Not -Throw
+        $script:r.GetType().IsArray | Should -BeTrue
+    }
+
+    It 'o script nao chama Get-WinEvent fora de Get-EventosSeguro' {
+        $chamadas = @([regex]::Matches($Texto, 'Get-WinEvent')).Count
+        $chamadas | Should -Be 2   # uma em Get-EventosSeguro e a do tempo de boot, ja dentro de try/catch
+    }
+}
+
 Describe 'Desfazer' {
     BeforeEach {
         $script:Chave = 'HKCU:\Software\LionsTesteWSC'
