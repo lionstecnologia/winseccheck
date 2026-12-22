@@ -1,0 +1,111 @@
+#Requires -Modules Pester
+# Regras de seguranca e funcoes do WinSecCheck.ps1 (carregado sem executar o bloco principal).
+
+BeforeAll {
+    $script:Raiz = Split-Path $PSScriptRoot -Parent
+    $script:Alvo = Join-Path $script:Raiz 'WinSecCheck.ps1'
+    $script:Saida = Join-Path $TestDrive 'saida'
+    $env:WINSECCHECK_TESTE = '1'
+    . $script:Alvo -PastaSaida $script:Saida
+    $env:WINSECCHECK_TESTE = $null
+    $script:Texto = Get-Content -Raw -Path $script:Alvo
+
+    function Test-Casa([string]$Nome, [string[]]$Padroes) {
+        [bool]($Padroes | Where-Object { $Nome -like $_ })
+    }
+}
+
+Describe 'Listas protegidas' {
+    It 'inicializacao essencial protege <Nome>' -TestCases @(
+        @{ Nome = 'wazuh-agent' }, @{ Nome = 'TacticalRMM' }, @{ Nome = 'MeshAgent' },
+        @{ Nome = 'SecurityHealth' }, @{ Nome = 'OneDrive' }
+    ) {
+        param($Nome)
+        Test-Casa $Nome $InicializacaoEssencial | Should -BeTrue
+    }
+
+    It 'apps protegidos incluem <Nome>' -TestCases @(
+        @{ Nome = 'Microsoft.WindowsStore' }, @{ Nome = 'Microsoft.DesktopAppInstaller' },
+        @{ Nome = 'Microsoft.SecHealthUI' }, @{ Nome = 'MSTeams' }, @{ Nome = 'Microsoft.OutlookForWindows' }
+    ) {
+        param($Nome)
+        Test-Casa $Nome $AppxProtegidos | Should -BeTrue
+    }
+
+    It 'nenhum app da lista de remocao esta protegido' {
+        $conflitos = @($BloatwareAppx | Where-Object { $_ -notmatch '\*' -and (Test-Casa $_ $AppxProtegidos) })
+        $conflitos -join ', ' | Should -BeNullOrEmpty
+    }
+
+    It 'o script nunca desliga <Descricao>' -TestCases @(
+        @{ Descricao = 'protecao em tempo real do Defender'; Padrao = 'DisableRealtimeMonitoring\s+\$true' },
+        @{ Descricao = 'o servico do Windows Update'; Padrao = 'wuauserv[^\r\n]*StartupType\s+Disabled' },
+        @{ Descricao = 'o firewall'; Padrao = 'Set-NetFirewallProfile[^\r\n]*-Enabled\s+(False|\$false)' }
+    ) {
+        param($Descricao, $Padrao)
+        $Texto | Should -Not -Match $Padrao
+    }
+}
+
+Describe 'Execucao sem usuario (SYSTEM)' {
+    It 'Confirmar sem -Forcar responde nao e nao pergunta' {
+        Mock Read-Host { throw 'Read-Host nao deveria ser chamado' }
+        $script:ComoSystem = $true
+        $Forcar = $false
+        try { Confirmar 'Teste?' | Should -BeFalse }
+        finally { $script:ComoSystem = $false }
+        Should -Invoke Read-Host -Times 0
+    }
+
+    It 'efeitos visuais sem usuario logado nao alteram nada nem falham' {
+        Mock Get-PerfisCarregados { @() }
+        Mock Set-RegValorComBackup { }
+        $script:ComoSystem = $true
+        try { { Set-EfeitosVisuaisDesempenho } | Should -Not -Throw }
+        finally { $script:ComoSystem = $false }
+        Should -Invoke Set-RegValorComBackup -Times 0
+    }
+
+    It 'lista perfis carregados em HKEY_USERS' {
+        $perfis = @(Get-PerfisCarregados)
+        $perfis.Count | Should -BeGreaterThan 0
+        $perfis[0].Raiz | Should -Match '^HKU:\\S-1-5-21-'
+    }
+}
+
+Describe 'Desfazer' {
+    BeforeEach {
+        $script:Chave = 'HKCU:\Software\LionsTesteWSC'
+        Remove-Item $script:Chave -Recurse -Force -ErrorAction SilentlyContinue
+        New-Item $script:Chave -Force | Out-Null
+        New-ItemProperty $script:Chave -Name 'Existente' -Value 3 -PropertyType DWord -Force | Out-Null
+        $script:Desfazer.Clear()
+        Get-ChildItem $Saida -Filter 'desfazer_*.json' -ErrorAction SilentlyContinue | Remove-Item -Force
+    }
+    AfterEach { Remove-Item $script:Chave -Recurse -Force -ErrorAction SilentlyContinue }
+
+    It 'restaura valor alterado e remove valor criado' {
+        $Forcar = $true
+        Set-RegValorComBackup $script:Chave 'Existente' 7
+        Set-RegValorComBackup $script:Chave 'Novo' 1
+        (Get-ItemProperty $script:Chave).Existente | Should -Be 7
+        Save-Desfazer
+        Undo-Otimizacoes
+        (Get-ItemProperty $script:Chave).Existente | Should -Be 3
+        (Get-Item $script:Chave).GetValueNames() | Should -Not -Contain 'Novo'
+    }
+}
+
+Describe 'Integracao: auditoria somente leitura' {
+    It 'termina com codigo 0 e gera relatorio HTML e CSV' {
+        $pasta = Join-Path $TestDrive 'auditoria'
+        $p = Start-Process powershell.exe -PassThru -WindowStyle Hidden -ArgumentList @(
+            '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
+            '-File', $Alvo, '-Modo', 'Auditoria', '-Rapido', '-PastaSaida', $pasta)
+        $null = $p.Handle   # sem isto o ExitCode pode vir vazio
+        if (-not $p.WaitForExit(900000)) { $p.Kill(); throw 'auditoria passou de 15 minutos' }
+        $p.ExitCode | Should -Be 0
+        @(Get-ChildItem $pasta -Filter 'relatorio_*.html').Count | Should -Be 1
+        @(Get-ChildItem $pasta -Filter 'relatorio_*.csv').Count | Should -Be 1
+    }
+}

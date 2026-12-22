@@ -40,6 +40,7 @@ Describe 'Guarda de teste do WinSecCheck' {
         $alvo = Join-Path $Raiz 'WinSecCheck.ps1'
         $cmd = "`$env:WINSECCHECK_TESTE='1'; . '$alvo' -PastaSaida '$pasta'; if (Get-Command Get-PerfisCarregados -ErrorAction SilentlyContinue) { exit 0 } else { exit 5 }"
         $p = Start-Process powershell.exe -ArgumentList '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', $cmd -PassThru -WindowStyle Hidden
+        $null = $p.Handle   # sem isto o ExitCode pode vir vazio
         if (-not $p.WaitForExit(120000)) { $p.Kill(); throw 'script nao parou em 120 s (guarda ausente?)' }
         $p.ExitCode | Should -Be 0
         @(Get-ChildItem $pasta -Filter 'log_*.txt' -ErrorAction SilentlyContinue).Count | Should -Be 0
