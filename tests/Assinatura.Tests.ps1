@@ -80,3 +80,13 @@ Describe 'Workflows' {
         @($usos | Where-Object { $_ -notmatch '@[0-9a-f]{40}$' }) -join ', ' | Should -BeNullOrEmpty
     }
 }
+
+Describe 'Impressao digital da Lions' {
+    It 'configurada e igual no carregador e no instalador' {
+        $padrao = "\`$ImpressaoDigitalLions = '([^']*)'"
+        $car = [regex]::Match((Get-Content -Raw (Join-Path $Raiz 'tactical\WinSecCheck-Tactical.ps1')), $padrao).Groups[1].Value
+        $ins = [regex]::Match((Get-Content -Raw (Join-Path $Raiz 'install.ps1')), $padrao).Groups[1].Value
+        $car | Should -Match '^[0-9A-F]{40}$'
+        $ins | Should -Be $car
+    }
+}
