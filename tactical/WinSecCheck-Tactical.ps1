@@ -45,7 +45,7 @@ $ArgumentosWinSecCheck = @($args)
 $Repositorio = 'lionstecnologia/winseccheck'
 # Impressao digital (thumbprint) do certificado de assinatura de codigo da Lions.
 # Enquanto estiver vazia, o carregador recusa executar (exceto -PermitirSemAssinatura).
-$ImpressaoDigitalLions = ''
+$ImpressaoDigitalLions = '2CAA1AD73E4E9B9C7051A62E06F70DCE69A7BB2C'
 $ArquivoScript = 'WinSecCheck.ps1'
 $PastaApp = Join-Path $env:ProgramData 'WinSecCheck\app'
 # ---------------------------------------------------------------------------

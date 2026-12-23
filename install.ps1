@@ -18,7 +18,7 @@
     $UrlScript = "$Base/WinSecCheck.ps1"
     $UrlServidor = "$Base/WinSecServer.ps1"
     # Impressao digital (thumbprint) do certificado de assinatura de codigo da Lions.
-    $ImpressaoDigitalLions = ''
+    $ImpressaoDigitalLions = '2CAA1AD73E4E9B9C7051A62E06F70DCE69A7BB2C'
     $SidAdministradores = 'S-1-5-32-544'
     $SidSystem = 'S-1-5-18'
     # ----------------------

@@ -10,3 +10,5 @@ Executado pela Lions (o Claude orienta e nunca recebe PFX ou senha):
 5. Informar ao Claude só a impressão digital.
 
 Validade do certificado: 3 anos. Renovar 60 dias antes (repetir esta fase e a F4).
+
+Alternativa em Linux (sem o script de Windows): OpenSSL, `openssl req -x509 -newkey rsa:3072 -sha256 -days 1095` com extensões `keyUsage=digitalSignature` e `extendedKeyUsage=codeSigning`, e PFX com `-certpbe PBE-SHA1-3DES -keypbe PBE-SHA1-3DES -macalg sha1` (formato que o Windows do GitHub Actions importa). Foi o caminho usado em 22/12/2026.
