@@ -8,14 +8,17 @@ com varredura somente leitura para computadores que atuam como servidor.
 Em um PowerShell como Administrador:
 
 ```powershell
-irm https://raw.githubusercontent.com/lionstecnologia/winseccheck/main/install.ps1 | iex
+irm https://github.com/lionstecnologia/winseccheck/releases/latest/download/install.ps1 | iex
 ```
 
 Com parametros:
 
 ```powershell
-& ([scriptblock]::Create((irm https://raw.githubusercontent.com/lionstecnologia/winseccheck/main/install.ps1))) -Modo Desempenho
+& ([scriptblock]::Create((irm https://github.com/lionstecnologia/winseccheck/releases/latest/download/install.ps1))) -Modo Desempenho
 ```
+
+O instalador baixa da ultima release estavel e so executa se o arquivo estiver
+assinado com o certificado interno da Lions (impressao digital gravada no `install.ps1`).
 
 O instalador detecta Windows Server (ou estacao com banco de dados/compartilhamentos)
 e executa o `WinSecServer.ps1`, que nao altera nada.
@@ -56,6 +59,7 @@ o DISM de limpeza e reduz a medicao para 5 s), `-RemoverBloatware`, `-SemPontoRe
 | Efeitos visuais para desempenho (mantem fontes suavizadas e miniaturas) | `-Modo Desfazer` |
 | Limitar CPU das varreduras agendadas do Defender a 30% | `-Modo Desfazer` |
 | Reativar otimizacao automatica de unidades, TRIM/desfragmentacao | `-Modo Desfazer` |
+| Politicas de memoria: Edge sem Startup Boost e sem segundo plano, Widgets, Recall, sugestoes da web na busca, gravacao do Game Bar | `-Modo Desfazer` |
 | Arquivo de paginacao automatico (quando estava desativado) | Manual |
 | Limpeza avancada | Nao se aplica (arquivos descartaveis) |
 
@@ -63,6 +67,18 @@ Os valores originais ficam em `C:\ProgramData\WinSecCheck\desfazer_*.json`.
 A Lixeira so e esvaziada com confirmacao e nunca com `-Forcar`.
 Com `-Forcar`, so sao desativados na inicializacao os programas da lista
 `$InicializacaoDispensavel`; antivirus, drivers e acesso remoto nunca sao tocados.
+
+## Execucao pelo Tactical RMM (como SYSTEM)
+
+Use o carregador assinado `WinSecCheck-Tactical.ps1` (baixe dos Assets da release). Cadastro, argumentos,
+aneis de implantacao, reversao e codigos de saida: [docs/tactical.md](docs/tactical.md).
+
+## Desenvolvimento e publicacao
+
+- Toda mudanca por pull request; o check `ci` (Windows PowerShell 5.1, PSScriptAnalyzer e Pester) precisa passar.
+- Nova versao: tag `vX.Y.Z` na `main` -> testes -> assinatura com aprovacao no ambiente `assinatura` ->
+  release pre-release (canal piloto) -> promover a estavel.
+- Contexto e regras para o Claude: [CLAUDE.md](CLAUDE.md). Fases do projeto: [docs/projeto](docs/projeto/README.md).
 
 ## Servidor (WinSecServer.ps1)
 

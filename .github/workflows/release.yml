@@ -1,0 +1,78 @@
+name: release
+
+# Tag vX.Y.Z na main -> testes -> assinatura (aprovacao manual no ambiente "assinatura")
+# -> release pre-release (canal piloto). Promover a estavel = desmarcar pre-release no GitHub.
+on:
+  push:
+    tags: ['v*.*.*']
+
+permissions:
+  contents: read
+
+jobs:
+  testes:
+    if: github.repository == 'lionstecnologia/winseccheck'
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - name: Testes (Windows PowerShell 5.1)
+        shell: powershell
+        run: ./tests/Executar-Testes.ps1
+
+  assinar:
+    needs: testes
+    runs-on: windows-latest
+    environment: assinatura
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Conferir tag (na main e igual a versao do script)
+        shell: powershell
+        run: |
+          git fetch --quiet origin main
+          git merge-base --is-ancestor $env:GITHUB_SHA origin/main
+          if ($LASTEXITCODE -ne 0) { Write-Output '::error::A tag nao aponta para um commit da main.'; exit 1 }
+          $versao = [regex]::Match((Get-Content -Raw WinSecCheck.ps1), "\`$Versao = '([^']+)'").Groups[1].Value
+          if ("v$versao" -ne $env:GITHUB_REF_NAME) { Write-Output "::error::Tag $env:GITHUB_REF_NAME diferente da versao do script (v$versao)."; exit 1 }
+
+      - name: Assinar
+        shell: powershell
+        env:
+          PFX_BASE64: ${{ secrets.LIONS_PFX_BASE64 }}
+          PFX_SENHA: ${{ secrets.LIONS_PFX_SENHA }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          # A impressao esperada e a gravada no carregador: assim nunca se publica algo que os clientes recusariam
+          $impressao = [regex]::Match((Get-Content -Raw tactical/WinSecCheck-Tactical.ps1), "\`$ImpressaoDigitalLions = '([0-9A-Fa-f]{40})'").Groups[1].Value
+          if (-not $impressao) { Write-Output '::error::ImpressaoDigitalLions nao configurada no carregador.'; exit 1 }
+          $pfx = Join-Path $env:RUNNER_TEMP 'lions.pfx'
+          [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:PFX_BASE64))
+          $senha = ConvertTo-SecureString $env:PFX_SENHA -AsPlainText -Force
+          New-Item -ItemType Directory -Path dist | Out-Null
+          Copy-Item WinSecCheck.ps1, WinSecServer.ps1, install.ps1, tactical/WinSecCheck-Tactical.ps1 -Destination dist
+          ./scripts/Assinar-Scripts.ps1 -CaminhoPfx $pfx -Senha $senha -Arquivos (Get-ChildItem dist -Filter *.ps1).FullName -ImpressaoEsperada $impressao
+
+      - name: Apagar PFX
+        if: always()
+        shell: powershell
+        run: Remove-Item (Join-Path $env:RUNNER_TEMP 'lions.pfx') -Force -ErrorAction SilentlyContinue
+
+      - name: Publicar release (pre-release)
+        shell: powershell
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Get-FileHash dist/*.ps1 -Algorithm SHA256 | ForEach-Object { "$($_.Hash.ToLower())  $(Split-Path $_.Path -Leaf)" } | Set-Content dist/SHA256SUMS.txt -Encoding Ascii
+          $arquivos = (Get-ChildItem dist).FullName
+          gh release create $env:GITHUB_REF_NAME @arquivos --prerelease --verify-tag --title "WinSecCheck $env:GITHUB_REF_NAME" --generate-notes
+          if ($LASTEXITCODE -ne 0) { exit 1 }

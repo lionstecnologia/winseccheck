@@ -1,0 +1,3 @@
+# Mantem os scripts com final de linha LF no repositorio: o hash SHA256 do install.ps1
+# confere com os bytes servidos pelo raw.githubusercontent.com
+*.ps1 text eol=lf
