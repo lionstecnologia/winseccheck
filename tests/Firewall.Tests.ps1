@@ -155,3 +155,145 @@ Describe 'Integracao: levantamento nao altera nada' {
         ((Get-NetFirewallProfile | ForEach-Object { "$($_.Name)=$($_.Enabled)" }) -join ',') | Should -Be $antesPerfis
     }
 }
+
+Describe 'Ativacao: recusas' {
+    BeforeAll {
+        function New-LevValido([int]$Dias = 5) {
+            [pscustomobject]@{
+                Dias = @(1..$Dias | ForEach-Object { '2026-12-{0:00}' -f $_ }); Redes = @('192.168.50.0/24')
+                Portas = @([pscustomobject]@{ Porta = 9000; Processo = 'app'; Caminho = 'C:\App\app.exe'; Servicos = ''; Sistema = $false; Origens = @('192.168.50.20'); AmostrasComUso = 3; Primeira = ''; Ultima = '' })
+                UdpTerceiros = @(); Compartilhamentos = @(); ImpressoraCompartilhada = $false
+            }
+        }
+    }
+    BeforeEach {
+        $script:TipoProduto = 1
+        Mock Test-FirewallPorGpo { $false }
+        Mock Get-FirewallTerceiro { '' }
+        Mock Get-NetFirewallProfile { @('Domain', 'Private', 'Public') | ForEach-Object { [pscustomobject]@{ Name = $_; Enabled = 'False'; DefaultOutboundAction = 'Allow'; LogBlocked = 'False' } } }
+        Remove-Item (Join-Path $Saida 'firewall-ativado.json') -Force -ErrorAction SilentlyContinue
+    }
+
+    It 'caso valido nao tem recusa' {
+        $l = New-LevValido
+        @(Get-MotivosRecusaFirewall $l (Get-PropostaFirewall $l)).Count | Should -Be 0
+    }
+    It 'recusa <Caso>' -TestCases @(
+        @{ Caso = 'Windows Server'; Ajuste = { $script:TipoProduto = 3 }; Texto = 'Server' },
+        @{ Caso = 'levantamento curto'; Ajuste = { $script:DiasTeste = 4 }; Texto = 'dia' },
+        @{ Caso = 'GPO'; Ajuste = { Mock Test-FirewallPorGpo { $true } }; Texto = 'GPO' },
+        @{ Caso = 'outro firewall'; Ajuste = { Mock Get-FirewallTerceiro { 'ESET Firewall' } }; Texto = 'ESET' },
+        @{ Caso = 'saida bloqueada'; Ajuste = { Mock Get-NetFirewallProfile { [pscustomobject]@{ Name = 'Public'; Enabled = 'False'; DefaultOutboundAction = 'Block'; LogBlocked = 'False' } } }; Texto = 'saida' },
+        @{ Caso = 'ativacao anterior nao desfeita'; Ajuste = { Set-Content (Join-Path $Saida 'firewall-ativado.json') '{}' }; Texto = 'Desfazer' }
+    ) {
+        param($Caso, $Ajuste, $Texto)
+        $script:DiasTeste = 5
+        . $Ajuste
+        $l = New-LevValido $script:DiasTeste
+        $m = @(Get-MotivosRecusaFirewall $l (Get-PropostaFirewall $l))
+        $m.Count | Should -BeGreaterThan 0
+        ($m -join ' ') | Should -Match $Texto
+    }
+}
+
+Describe 'Ativacao real no Windows (runner do CI)' {
+    BeforeAll {
+        $script:PerfisOriginais = @(Get-NetFirewallProfile | ForEach-Object { [pscustomobject]@{ Name = $_.Name; Enabled = "$($_.Enabled)"; LogBlocked = "$($_.LogBlocked)" } })
+        function Reset-Teste {
+            Get-NetFirewallRule -Group 'WinSecCheck' -ErrorAction SilentlyContinue | Remove-NetFirewallRule -ErrorAction SilentlyContinue
+            Unregister-ScheduledTask -TaskName 'WinSecCheck-VoltaFirewall' -Confirm:$false -ErrorAction SilentlyContinue
+            Remove-Item (Join-Path $Saida 'firewall-ativado.json') -Force -ErrorAction SilentlyContinue
+            Set-NetFirewallProfile -Profile Domain, Private, Public -Enabled False -LogBlocked False
+        }
+        function Save-LevTeste {
+            $l = [pscustomobject]@{
+                Dias = @('2026-12-01', '2026-12-02', '2026-12-03', '2026-12-04', '2026-12-05'); Redes = @('192.168.50.0/24')
+                Portas = @([pscustomobject]@{ Porta = 9000; Processo = 'app'; Caminho = 'C:\App\app.exe'; Servicos = ''; Sistema = $false; Origens = @('192.168.50.20'); AmostrasComUso = 3; Primeira = ''; Ultima = '' })
+                UdpTerceiros = @(); Compartilhamentos = @(); ImpressoraCompartilhada = $false
+            }
+            Save-LevantamentoFirewall $l (Join-Path $Saida 'levantamento-firewall.json')
+        }
+    }
+    AfterAll {
+        Get-NetFirewallRule -Group 'WinSecCheck' -ErrorAction SilentlyContinue | Remove-NetFirewallRule -ErrorAction SilentlyContinue
+        Unregister-ScheduledTask -TaskName 'WinSecCheck-VoltaFirewall' -Confirm:$false -ErrorAction SilentlyContinue
+        foreach ($p in $script:PerfisOriginais) { Set-NetFirewallProfile -Profile $p.Name -Enabled $p.Enabled -LogBlocked $p.LogBlocked }
+    }
+    BeforeEach {
+        Reset-Teste
+        Save-LevTeste
+        $script:TipoProduto = 1
+        $MinutosVolta = 120
+        Mock Test-FirewallPorGpo { $false }
+        Mock Get-FirewallTerceiro { '' }
+    }
+
+    It 'cria as liberacoes so para a rede da empresa, liga o firewall com log e agenda a volta' {
+        Invoke-FirewallAtivar | Should -Be 0
+        $regras = @(Get-NetFirewallRule -Group 'WinSecCheck')
+        $regras.Count | Should -Be 2
+        foreach ($r in $regras) {
+            $end = @(($r | Get-NetFirewallAddressFilter).RemoteAddress)
+            $end | Should -Not -Contain 'Any'
+            ($end -join ',') | Should -Match '192\.168\.50\.0'
+        }
+        @(Get-NetFirewallProfile | Where-Object { "$($_.Enabled)" -ne 'True' }).Count | Should -Be 0
+        @(Get-NetFirewallProfile | Where-Object { "$($_.LogBlocked)" -ne 'True' }).Count | Should -Be 0
+        $t = Get-ScheduledTask -TaskName 'WinSecCheck-VoltaFirewall'
+        $t.Settings.StartWhenAvailable | Should -BeTrue
+        $minutos = ([datetime]$t.Triggers[0].StartBoundary - (Get-Date)).TotalMinutes
+        $minutos | Should -BeGreaterThan 115
+        $minutos | Should -BeLessThan 125
+    }
+
+    It 'segunda ativacao sem desfazer e recusada e nada muda' {
+        Invoke-FirewallAtivar | Should -Be 0
+        $antes = @(Get-NetFirewallRule -Group 'WinSecCheck').Count
+        Invoke-FirewallAtivar | Should -Be 1
+        @(Get-NetFirewallRule -Group 'WinSecCheck').Count | Should -Be $antes
+    }
+
+    It 'falha no meio: nenhuma regra sobra e o firewall continua desligado' {
+        Mock New-NetFirewallRule { throw 'falha simulada' } -ParameterFilter { $DisplayName -eq 'WinSecCheck - Ping' }
+        Invoke-FirewallAtivar | Should -Be 1
+        @(Get-NetFirewallRule -Group 'WinSecCheck' -ErrorAction SilentlyContinue).Count | Should -Be 0
+        @(Get-NetFirewallProfile | Where-Object { "$($_.Enabled)" -eq 'True' }).Count | Should -Be 0
+        Get-ScheduledTask -TaskName 'WinSecCheck-VoltaFirewall' -ErrorAction SilentlyContinue | Should -BeNullOrEmpty
+        Test-Path (Join-Path $Saida 'firewall-ativado.json') | Should -BeFalse
+    }
+
+    It 'a volta automatica desliga o firewall e o Desfazer depois nao falha' {
+        Invoke-FirewallAtivar | Should -Be 0
+        Start-ScheduledTask -TaskName 'WinSecCheck-VoltaFirewall'
+        $limite = (Get-Date).AddSeconds(90)
+        while ((Get-Date) -lt $limite -and @(Get-NetFirewallProfile | Where-Object { "$($_.Enabled)" -eq 'True' }).Count -gt 0) { Start-Sleep 3 }
+        @(Get-NetFirewallProfile | Where-Object { "$($_.Enabled)" -eq 'True' }).Count | Should -Be 0
+        $Forcar = $true
+        { Undo-FirewallAtivacao } | Should -Not -Throw
+        @(Get-NetFirewallRule -Group 'WinSecCheck' -ErrorAction SilentlyContinue).Count | Should -Be 0
+        Get-ScheduledTask -TaskName 'WinSecCheck-VoltaFirewall' -ErrorAction SilentlyContinue | Should -BeNullOrEmpty
+        Test-Path (Join-Path $Saida 'firewall-ativado.json') | Should -BeFalse
+    }
+
+    It 'confirmar cancela a volta e mantem o firewall; desfazer volta ao estado anterior' {
+        Invoke-FirewallAtivar | Should -Be 0
+        Invoke-FirewallConfirmar | Should -Be 0
+        Get-ScheduledTask -TaskName 'WinSecCheck-VoltaFirewall' -ErrorAction SilentlyContinue | Should -BeNullOrEmpty
+        @(Get-NetFirewallProfile | Where-Object { "$($_.Enabled)" -ne 'True' }).Count | Should -Be 0
+        $Forcar = $true
+        Undo-FirewallAtivacao
+        @(Get-NetFirewallProfile | Where-Object { "$($_.Enabled)" -eq 'True' }).Count | Should -Be 0
+        @(Get-NetFirewallProfile | Where-Object { "$($_.LogBlocked)" -eq 'True' }).Count | Should -Be 0
+        @(Get-NetFirewallRule -Group 'WinSecCheck' -ErrorAction SilentlyContinue).Count | Should -Be 0
+    }
+
+    It 'nao toca em regras que nao sao do WinSecCheck' {
+        New-NetFirewallRule -DisplayName 'Regra do cliente (teste)' -Direction Inbound -Action Allow -Protocol TCP -LocalPort 9999 | Out-Null
+        try {
+            Invoke-FirewallAtivar | Should -Be 0
+            $Forcar = $true
+            Undo-FirewallAtivacao
+            @(Get-NetFirewallRule -DisplayName 'Regra do cliente (teste)' -ErrorAction SilentlyContinue).Count | Should -Be 1
+        } finally { Remove-NetFirewallRule -DisplayName 'Regra do cliente (teste)' -ErrorAction SilentlyContinue }
+    }
+}
