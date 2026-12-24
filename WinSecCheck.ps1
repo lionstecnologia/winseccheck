@@ -495,7 +495,7 @@ function Test-Firewall {
         if ("$($p.Enabled)" -eq 'True') {
             Add-Resultado 'Firewall' "Perfil $($p.Name)" 'OK' 'Ativo'
         } else {
-            Add-Resultado 'Firewall' "Perfil $($p.Name)" 'Critico' 'DESATIVADO' 'Firewall'
+            Add-Resultado 'Firewall' "Perfil $($p.Name)" 'Critico' 'DESATIVADO: faca o levantamento (-Modo Firewall) antes de ligar (-Modo FirewallAtivar)' 'Firewall'
         }
     }
 }
@@ -1375,7 +1375,8 @@ function Invoke-Correcao([string]$Id) {
         '^DefenderAssinaturas$' { Update-MpSignature; break }
         '^DefenderVarredura$'   { Write-Host '  Varredura rapida em andamento...'; Start-MpScan -ScanType QuickScan; break }
         '^DefenderPUA$'         { Set-MpPreference -PUAProtection Enabled; break }
-        '^Firewall$'            { Set-NetFirewallProfile -Profile Domain, Public, Private -Enabled True; break }
+        # Ligar o firewall sem liberacoes para (banco, pastas, equipamentos). So pelo fluxo seguro.
+        '^Firewall$'            { Add-Acao 'Firewall' 'Nao ligado automaticamente: use -Modo Firewall (levantamento) e depois -Modo FirewallAtivar -Forcar'; break }
         '^WindowsUpdate$'       { Install-AtualizacoesWindows; break }
         '^UAC$' {
             $pol = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System'
