@@ -1557,7 +1557,8 @@ function Get-PropostaFirewall($Levantamento) {
         if ($alvos.Count -eq 0) { continue }
         $desc = if ($DescricaoPortaFw.ContainsKey($porta)) { $DescricaoPortaFw[$porta] } else { $p.Processo }
         $programa = if ($p.Caminho -and $p.Caminho -ne 'System') { $p.Caminho } else { $null }
-        $regras.Add([pscustomobject]@{ Nome = ("WinSecCheck - {0} - TCP {1}" -f $desc, $porta) -replace "'", ''; Tipo = 'Porta'; Porta = $porta; Programa = $programa; Origens = $alvos; Motivo = $motivo })
+        $nome = ('WinSecCheck - {0} - TCP {1}' -f $desc, $porta) -replace "'", ''
+        $regras.Add([pscustomobject]@{ Nome = $nome; Tipo = 'Porta'; Porta = $porta; Programa = $programa; Origens = $alvos; Motivo = $motivo })
     }
 
     if ($redes.Count -gt 0) {
