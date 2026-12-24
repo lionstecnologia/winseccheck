@@ -92,6 +92,14 @@ function Protect-Pasta([string]$Caminho, [string[]]$Sensiveis) {
     }
 }
 
+# O Tactical le a saida como UTF-8; sem isto os acentos do Windows em portugues se perdem.
+# Vale tambem para o WinSecCheck filho, que usa o mesmo console.
+function Set-SaidaUtf8 {
+    if ([Console]::IsOutputRedirected) {
+        try { [Console]::OutputEncoding = New-Object Text.UTF8Encoding($false) } catch { }
+    }
+}
+
 function Get-UrlArquivo([string]$Canal, [string]$Versao, [string]$Arquivo) {
     $base = "https://github.com/$Repositorio/releases"
     if ($Versao) {
@@ -167,6 +175,9 @@ function Invoke-Carregador {
     } catch {
         Remove-Item $novo -Force -ErrorAction SilentlyContinue
         Write-Host "AVISO: nao foi possivel obter o script do GitHub ($($_.Exception.Message))."
+        if (-not $Versao -and $Canal -eq 'estavel') {
+            Write-Host '  Dica: se ainda nao ha versao estavel publicada (so pre-release), use -Versao vX.Y.Z ou -Canal piloto.'
+        }
     }
 
     if ($origem) {
@@ -192,6 +203,7 @@ function Invoke-Carregador {
 if ($env:WINSECCHECK_TESTE -eq '1') { return }
 
 try {
+    Set-SaidaUtf8
     exit (Invoke-Carregador)
 } catch {
     Write-Host "ERRO: $($_.Exception.Message)"

@@ -164,3 +164,37 @@ Describe 'Pasta do carregador protegida' {
         Should -Invoke Invoke-WinSecCheck -Times 0
     }
 }
+
+Describe 'Ajustes 2.0.1 do carregador' {
+    It 'saida redirecionada (como no Tactical) chega em UTF-8 com acentos' {
+        $filho = Join-Path $TestDrive 'acento.ps1'
+        Set-Content -Path $filho -Encoding Ascii -Value 'Write-Host ("Remo" + [char]0x00E7 + [char]0x00E3 + "o")'
+        $carregador = Join-Path $Raiz 'tactical\WinSecCheck-Tactical.ps1'
+        $pai = Join-Path $TestDrive 'pai.ps1'
+        Set-Content -Path $pai -Encoding Ascii -Value @"
+`$env:WINSECCHECK_TESTE = '1'
+. '$carregador'
+Set-SaidaUtf8
+[void](Invoke-WinSecCheck '$filho' @())
+"@
+        $saida = Join-Path $TestDrive 'saida.txt'
+        $p = Start-Process powershell.exe -PassThru -WindowStyle Hidden -RedirectStandardOutput $saida -ArgumentList @('-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', $pai)
+        $null = $p.Handle
+        if (-not $p.WaitForExit(120000)) { $p.Kill(); throw 'passou de 120 s' }
+        $texto = [IO.File]::ReadAllText($saida, [Text.Encoding]::UTF8)
+        $esperado = 'Remo' + [char]0x00E7 + [char]0x00E3 + 'o'
+        $texto | Should -Match $esperado
+    }
+
+    It 'sem versao estavel publicada, a mensagem orienta usar -Versao ou -Canal piloto' {
+        $PastaApp = Join-Path $TestDrive ('hint' + [guid]::NewGuid().ToString('N'))
+        $ImpressaoDigitalLions = $CertA.Thumbprint
+        $Canal = 'estavel'; $Versao = ''; $PermitirSemAssinatura = $false; $ArgumentosWinSecCheck = @()
+        Mock Invoke-WebRequest { throw 'A conexao foi fechada de modo inesperado.' }
+        Mock Invoke-WinSecCheck { 0 }
+        $out = @(Invoke-Carregador 6>&1)
+        ($out | Out-String) | Should -Match '-Canal piloto'
+        ($out | Out-String) | Should -Match '-Versao'
+        $out[-1] | Should -Be 1
+    }
+}
