@@ -55,6 +55,8 @@ param(
     [string]$Modo = 'Menu',
     [switch]$Forcar,
     [ValidateRange(1, 30)][int]$AmostrasFirewall = 6,
+    [ValidateRange(30, 480)][int]$MinutosVolta = 120,
+    [switch]$AceitarLevantamentoCurto,
     [switch]$RemoverBloatware,
     [switch]$OtimizarDesempenho,
     [switch]$Rapido,
@@ -71,6 +73,9 @@ $script:CodigoSaida = 0
 
 # Executando como SYSTEM (Tactical RMM, tarefa agendada): sem usuario para responder perguntas
 $script:ComoSystem = ([Security.Principal.WindowsIdentity]::GetCurrent().User.Value -eq 'S-1-5-18')
+
+# 1 = estacao, 2 = controlador de dominio, 3 = servidor
+$script:TipoProduto = [int](Get-CimInstance Win32_OperatingSystem -ErrorAction SilentlyContinue).ProductType
 
 # =====================================================================
 #  CONFIGURACAO (ajuste conforme a politica da sua empresa)
@@ -1579,6 +1584,166 @@ function Get-PropostaFirewall($Levantamento) {
     [pscustomobject]@{ Regras = $regras.ToArray(); NaoLiberadas = $nao.ToArray(); Alertas = $alertas.ToArray() }
 }
 
+# ---- Ativacao com volta automatica ----
+$ArquivoAtivacaoFw = 'firewall-ativado.json'
+$NomeTarefaVoltaFw = 'WinSecCheck-VoltaFirewall'
+$GrupoRegrasFw = 'WinSecCheck'
+
+# Firewall controlado por politica de dominio (GPO): a mudanca local seria ignorada ou desfeita
+function Test-FirewallPorGpo {
+    foreach ($perfil in 'DomainProfile', 'StandardProfile', 'PublicProfile') {
+        if ($null -ne (Get-RegValor "HKLM:\SOFTWARE\Policies\Microsoft\WindowsFirewall\$perfil" 'EnableFirewall')) { return $true }
+    }
+    return $false
+}
+
+# Firewall de outro produto (ESET, Kaspersky...) registrado na Central de Seguranca
+function Get-FirewallTerceiro {
+    $p = @(Get-CimInstance -Namespace 'root/SecurityCenter2' -ClassName FirewallProduct -ErrorAction SilentlyContinue |
+        Where-Object { $_.displayName -and $_.displayName -notmatch 'Windows' })
+    return (($p | ForEach-Object { $_.displayName }) -join ', ')
+}
+
+function Get-MotivosRecusaFirewall($Levantamento, $Proposta) {
+    $m = New-Object System.Collections.Generic.List[string]
+    if ($script:TipoProduto -ne 1) { $m.Add('Windows Server: a ativacao e so para estacoes. Use o WinSecServer.') }
+    $dias = @($Levantamento.Dias).Count
+    if ($dias -lt 5 -and -not $AceitarLevantamentoCurto) { $m.Add("Levantamento com $dias dia(s); o minimo e 5 dias distintos.") }
+    if (@($Levantamento.Redes).Count -eq 0) { $m.Add('Nenhuma rede da empresa registrada no levantamento.') }
+    foreach ($r in @($Proposta.Regras)) {
+        foreach ($o in @($r.Origens)) {
+            $ip = ($o -split '/')[0]
+            if (-not (Test-IpPrivado $ip)) { $m.Add("Regra '$($r.Nome)' teria origem publica ($o).") }
+        }
+    }
+    if (Test-FirewallPorGpo) { $m.Add('Firewall controlado por GPO de dominio: ajuste a politica no servidor de dominio.') }
+    $terceiro = Get-FirewallTerceiro
+    if ($terceiro) { $m.Add("Firewall de outro produto ativo ($terceiro): configure por ele.") }
+    foreach ($p in @(Get-NetFirewallProfile)) {
+        if ("$($p.DefaultOutboundAction)" -eq 'Block') { $m.Add("Perfil $($p.Name) bloqueia saida por padrao: ligar o firewall poderia cortar o Tactical.") }
+    }
+    if (Test-Path -LiteralPath (Join-Path $PastaSaida $ArquivoAtivacaoFw)) { $m.Add('Ja existe uma ativacao do WinSecCheck nesta maquina: use -Modo Desfazer antes de ativar de novo.') }
+    return $m.ToArray()
+}
+
+function Remove-RegraWinSecCheck([string]$Nome) {
+    Get-NetFirewallRule -DisplayName $Nome -ErrorAction SilentlyContinue |
+        Where-Object { $_.Group -eq $GrupoRegrasFw } | Remove-NetFirewallRule -ErrorAction SilentlyContinue
+}
+
+# Cria e confere cada liberacao. Se qualquer uma falhar, remove as ja criadas e lanca o erro.
+function New-RegrasWinSecCheck($Proposta) {
+    $criadas = New-Object System.Collections.Generic.List[string]
+    try {
+        foreach ($r in @($Proposta.Regras)) {
+            $p = @{ DisplayName = $r.Nome; Group = $GrupoRegrasFw; Direction = 'Inbound'; Action = 'Allow'; Profile = 'Any'; RemoteAddress = @($r.Origens); ErrorAction = 'Stop' }
+            switch ($r.Tipo) {
+                'Porta'    { $p.Protocol = 'TCP'; $p.LocalPort = "$($r.Porta)"; if ($r.Programa) { $p.Program = $r.Programa } }
+                'Ping'     { $p.Protocol = 'ICMPv4'; $p.IcmpType = '8' }
+                'RPCEPMap' { $p.Protocol = 'TCP'; $p.LocalPort = 'RPCEPMap' }
+                'RPC'      { $p.Protocol = 'TCP'; $p.LocalPort = 'RPC'; $p.Program = $r.Programa }
+                default    { throw "Tipo de regra desconhecido: $($r.Tipo)" }
+            }
+            Remove-RegraWinSecCheck $r.Nome
+            New-NetFirewallRule @p | Out-Null
+            $criadas.Add($r.Nome)
+            $confere = @(Get-NetFirewallRule -DisplayName $r.Nome -ErrorAction SilentlyContinue | Where-Object { $_.Group -eq $GrupoRegrasFw })
+            if ($confere.Count -ne 1) { throw "Regra '$($r.Nome)' nao confere depois de criada." }
+            $origens = @(($confere[0] | Get-NetFirewallAddressFilter).RemoteAddress)
+            if ($origens -contains 'Any') { throw "Regra '$($r.Nome)' ficou aberta para qualquer origem." }
+        }
+    } catch {
+        foreach ($n in $criadas) { Remove-RegraWinSecCheck $n }
+        throw
+    }
+    return $criadas.ToArray()
+}
+
+# Tarefa do Windows que desliga de novo os perfis que estavam desligados, se ninguem confirmar.
+function Register-VoltaFirewall([int]$Minutos, [string[]]$PerfisDesligados) {
+    $cmd = if (@($PerfisDesligados).Count) { "Set-NetFirewallProfile -Profile $(@($PerfisDesligados) -join ',') -Enabled False" } else { 'exit 0' }
+    $ps = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+    $acao = New-ScheduledTaskAction -Execute $ps -Argument "-NoProfile -NonInteractive -ExecutionPolicy Bypass -Command `"$cmd`""
+    $gatilho = New-ScheduledTaskTrigger -Once -At ((Get-Date).AddMinutes($Minutos))
+    $cfg = New-ScheduledTaskSettingsSet -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Minutes 10)
+    $quem = New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest
+    Register-ScheduledTask -TaskName $NomeTarefaVoltaFw -TaskPath '\' -Action $acao -Trigger $gatilho -Settings $cfg -Principal $quem -Force -ErrorAction Stop | Out-Null
+    if (-not (Get-ScheduledTask -TaskName $NomeTarefaVoltaFw -ErrorAction SilentlyContinue)) { throw 'Tarefa de volta automatica nao foi criada.' }
+}
+
+# Desfaz uma ativacao a partir do estado salvo. Tolera o que ja foi desfeito (ex.: pela volta automatica).
+function Undo-FirewallEstado($Estado) {
+    foreach ($n in @($Estado.Regras)) { Remove-RegraWinSecCheck $n }
+    foreach ($p in @($Estado.Perfis)) { Set-NetFirewallProfile -Profile $p.Perfil -Enabled $p.Enabled -LogBlocked $p.LogBlocked -ErrorAction SilentlyContinue }
+    Unregister-ScheduledTask -TaskName $NomeTarefaVoltaFw -Confirm:$false -ErrorAction SilentlyContinue
+}
+
+function Invoke-FirewallAtivar {
+    Write-Etapa 'Firewall: ativacao com volta automatica'
+    $lev = Read-LevantamentoFirewall (Join-Path $PastaSaida $ArquivoLevantamentoFw)
+    $prop = Get-PropostaFirewall $lev
+    $motivos = @(Get-MotivosRecusaFirewall $lev $prop)
+    if ($motivos.Count -gt 0) {
+        foreach ($m in $motivos) { Add-Resultado 'Firewall' 'Ativacao recusada' 'Critico' $m }
+        Add-Acao 'Firewall' 'Ativacao recusada: nada foi alterado'
+        return 1
+    }
+    $estado = [pscustomobject]@{
+        Data = (Get-Date -Format 's'); Regras = @(); Confirmado = $false
+        Perfis = @(Get-NetFirewallProfile | ForEach-Object { [pscustomobject]@{ Perfil = "$($_.Name)"; Enabled = "$($_.Enabled)"; LogBlocked = "$($_.LogBlocked)" } })
+    }
+    $desligados = @($estado.Perfis | Where-Object { $_.Enabled -ne 'True' } | ForEach-Object { $_.Perfil })
+    $marca = Join-Path $PastaSaida $ArquivoAtivacaoFw
+    try {
+        $estado.Regras = @(New-RegrasWinSecCheck $prop)
+        Register-VoltaFirewall $MinutosVolta $desligados
+        $estado | Add-Member -NotePropertyName VoltaAs -NotePropertyValue ((Get-Date).AddMinutes($MinutosVolta).ToString('dd/MM/yyyy HH:mm'))
+        ConvertTo-Json -InputObject $estado -Depth 4 | Set-Content -LiteralPath $marca -Encoding UTF8
+        Set-DonoAdministradores $marca
+        Set-NetFirewallProfile -Profile Domain, Private, Public -LogBlocked True -ErrorAction Stop
+        Set-NetFirewallProfile -Profile Domain, Private, Public -Enabled True -ErrorAction Stop
+        if (@(Get-NetFirewallProfile | Where-Object { "$($_.Enabled)" -ne 'True' }).Count) { throw 'Algum perfil nao ligou.' }
+    } catch {
+        Write-Host "  ERRO na ativacao: $($_.Exception.Message). Desfazendo tudo." -ForegroundColor Red
+        Undo-FirewallEstado $estado
+        Remove-Item -LiteralPath $marca -Force -ErrorAction SilentlyContinue
+        Add-Acao 'Firewall' "Ativacao falhou e foi desfeita: $($_.Exception.Message)"
+        return 1
+    }
+    foreach ($r in $prop.Regras) { Add-Resultado 'Firewall' "Liberado: $($r.Nome)" 'OK' "Origem $(@($r.Origens) -join ', ')" }
+    Add-Resultado 'Firewall' 'Firewall ligado' 'OK' "Registro de bloqueios em %SystemRoot%\System32\LogFiles\Firewall\pfirewall.log"
+    Add-Resultado 'Firewall' 'Volta automatica' 'Alerta' "As $($estado.VoltaAs) o firewall volta ao estado anterior. Teste com os usuarios e rode -Modo FirewallConfirmar -Forcar para manter."
+    Add-Acao 'Firewall' "Ativado com $(@($estado.Regras).Count) liberacao(oes); volta automatica as $($estado.VoltaAs)"
+    return 0
+}
+
+function Invoke-FirewallConfirmar {
+    $marca = Join-Path $PastaSaida $ArquivoAtivacaoFw
+    if (-not (Test-Path -LiteralPath $marca)) { Write-Host '  Nenhuma ativacao do firewall para confirmar.' -ForegroundColor Yellow; return 1 }
+    Unregister-ScheduledTask -TaskName $NomeTarefaVoltaFw -Confirm:$false -ErrorAction SilentlyContinue
+    if (Get-ScheduledTask -TaskName $NomeTarefaVoltaFw -ErrorAction SilentlyContinue) { Write-Host '  ERRO: nao foi possivel cancelar a volta automatica.' -ForegroundColor Red; return 1 }
+    $estado = Get-Content -Raw -LiteralPath $marca | ConvertFrom-Json
+    $estado.Confirmado = $true
+    ConvertTo-Json -InputObject $estado -Depth 4 | Set-Content -LiteralPath $marca -Encoding UTF8
+    Set-DonoAdministradores $marca
+    Add-Acao 'Firewall' 'Ativacao confirmada: volta automatica cancelada. Para voltar: -Modo Desfazer -Forcar'
+    Write-Host '  Confirmado: o firewall fica ligado. Para voltar: -Modo Desfazer -Forcar' -ForegroundColor Green
+    return 0
+}
+
+# Chamado pelo -Modo Desfazer antes das otimizacoes
+function Undo-FirewallAtivacao {
+    $marca = Join-Path $PastaSaida $ArquivoAtivacaoFw
+    if (-not (Test-Path -LiteralPath $marca)) { return }
+    Write-Etapa 'Desfazer ativacao do firewall'
+    if (-not (Confirmar 'Desfazer a ativacao do firewall (volta ao estado anterior)?')) { return }
+    $estado = Get-Content -Raw -LiteralPath $marca | ConvertFrom-Json
+    Undo-FirewallEstado $estado
+    Remove-Item -LiteralPath $marca -Force
+    Write-Host "  [RESTAURADO] Firewall: $(@($estado.Regras).Count) liberacao(oes) removida(s) e perfis como estavam em $($estado.Data)" -ForegroundColor Green
+    Add-Acao 'Desfazer: firewall' 'Restaurado'
+}
+
 function Invoke-LevantamentoFirewall {
     Write-Etapa 'Firewall: levantamento (somente leitura)'
     Write-Host "  Observando conexoes de entrada ($AmostrasFirewall leitura(s))..." -ForegroundColor Gray
@@ -1879,7 +2044,7 @@ try {
             Invoke-Auditoria; [void](Export-Relatorio)
         }
         'Desempenho' { [void](Invoke-OtimizacaoDesempenho) }
-        'Desfazer'   { Undo-Otimizacoes }
+        'Desfazer'   { Undo-FirewallAtivacao; Undo-Otimizacoes }
     } }
 } catch {
     Write-Host "ERRO: $($_.Exception.Message) (linha $($_.InvocationInfo.ScriptLineNumber): $($_.InvocationInfo.Line.Trim()))" -ForegroundColor Red
