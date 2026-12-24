@@ -35,6 +35,14 @@
         Diagnostico de lentidao + otimizacoes (pergunta antes de cada uma).
 .EXAMPLE
     .\WinSecCheck.ps1 -Modo Desfazer
+.EXAMPLE
+    .\WinSecCheck.ps1 -Modo Firewall
+    Levantamento do firewall (somente leitura). Rodar de hora em hora por 5 dias uteis.
+.EXAMPLE
+    .\WinSecCheck.ps1 -Modo FirewallAtivar -Forcar -MinutosVolta 120
+    Liga o firewall com as liberacoes propostas; volta sozinho em 120 min se nao for confirmado.
+.EXAMPLE
+    .\WinSecCheck.ps1 -Modo FirewallConfirmar -Forcar
         Reverte as otimizacoes de desempenho registradas na ultima execucao.
 
 .NOTES
@@ -51,9 +59,12 @@
 #Requires -Version 5.1
 [CmdletBinding()]
 param(
-    [ValidateSet('Menu', 'Auditoria', 'Corrigir', 'Completo', 'Desempenho', 'Desfazer')]
+    [ValidateSet('Menu', 'Auditoria', 'Corrigir', 'Completo', 'Desempenho', 'Desfazer', 'Firewall', 'FirewallAtivar', 'FirewallConfirmar')]
     [string]$Modo = 'Menu',
     [switch]$Forcar,
+    [ValidateRange(1, 30)][int]$AmostrasFirewall = 6,
+    [ValidateRange(30, 480)][int]$MinutosVolta = 120,
+    [switch]$AceitarLevantamentoCurto,
     [switch]$RemoverBloatware,
     [switch]$OtimizarDesempenho,
     [switch]$Rapido,
@@ -70,6 +81,9 @@ $script:CodigoSaida = 0
 
 # Executando como SYSTEM (Tactical RMM, tarefa agendada): sem usuario para responder perguntas
 $script:ComoSystem = ([Security.Principal.WindowsIdentity]::GetCurrent().User.Value -eq 'S-1-5-18')
+
+# 1 = estacao, 2 = controlador de dominio, 3 = servidor
+$script:TipoProduto = [int](Get-CimInstance Win32_OperatingSystem -ErrorAction SilentlyContinue).ProductType
 
 # =====================================================================
 #  CONFIGURACAO (ajuste conforme a politica da sua empresa)
@@ -234,7 +248,7 @@ function Initialize-PastaSaida([string]$Caminho) {
     $nossa = [IO.Path]::GetFullPath((Join-Path $env:ProgramData 'WinSecCheck')).TrimEnd('\')
     $dentroDaNossa = ($cheio -eq $nossa) -or $cheio.StartsWith("$nossa\", [StringComparison]::OrdinalIgnoreCase)
     if ($dentroDaNossa -or -not (Test-Path -LiteralPath $cheio)) {
-        Protect-Pasta $cheio @('desfazer_*.json')
+        Protect-Pasta $cheio @('desfazer_*.json', 'levantamento-firewall.json', 'firewall-ativado.json')
     } else {
         New-Item -ItemType Directory -Path $cheio -Force | Out-Null
         Write-Warning "Pasta de saida '$cheio' ja existia fora de $nossa : permissoes NAO alteradas. Registros de desfazer nela nao ficam protegidos."
@@ -495,7 +509,7 @@ function Test-Firewall {
         if ("$($p.Enabled)" -eq 'True') {
             Add-Resultado 'Firewall' "Perfil $($p.Name)" 'OK' 'Ativo'
         } else {
-            Add-Resultado 'Firewall' "Perfil $($p.Name)" 'Critico' 'DESATIVADO' 'Firewall'
+            Add-Resultado 'Firewall' "Perfil $($p.Name)" 'Critico' 'DESATIVADO: faca o levantamento (-Modo Firewall) antes de ligar (-Modo FirewallAtivar)' 'Firewall'
         }
     }
 }
@@ -1368,6 +1382,405 @@ function Clear-ArquivosTemporarios {
     $script:LimpezaFeita = $true
 }
 
+# =====================================================================
+#  FIREWALL NAS ESTACOES: levantamento (somente leitura) e proposta
+#  Liga o firewall sem parar sistemas: descobre o que cada maquina recebe da rede,
+#  propoe liberacoes so para isso e so para a rede da empresa.
+# =====================================================================
+$ProcessosSistemaFw = @('svchost', 'lsass', 'wininit', 'services', 'spoolsv', 'System', 'Idle')
+$PortasBancoFw = @(1433, 1521, 3050, 3306, 5432, 27017)
+$DescricaoPortaFw = @{ 445 = 'Compartilhamento de arquivos'; 1433 = 'SQL Server'; 1521 = 'Oracle'; 3050 = 'Firebird'; 3306 = 'MySQL'; 5432 = 'PostgreSQL'; 27017 = 'MongoDB'; 3389 = 'Area de Trabalho Remota' }
+$UdpIgnorarFw = @('chrome', 'msedge', 'firefox', 'msedgewebview2', 'Teams', 'ms-teams', 'OneDrive', 'AnyDesk', 'MeshAgent', 'tacticalrmm', 'wazuh-agent', 'Spotify')
+$ArquivoLevantamentoFw = 'levantamento-firewall.json'
+
+function ConvertTo-NumeroIp([string]$Ip) {
+    $b = ([Net.IPAddress]::Parse($Ip)).GetAddressBytes()
+    if ($b.Count -ne 4) { throw "Nao e IPv4: $Ip" }
+    return ([int64]$b[0] * 16777216) + ([int64]$b[1] * 65536) + ([int64]$b[2] * 256) + [int64]$b[3]
+}
+
+function Test-IpNaRede([string]$Ip, [string]$Cidr) {
+    try {
+        $partes = $Cidr -split '/'
+        $tamanho = [math]::Pow(2, 32 - [int]$partes[1])
+        return ([math]::Floor((ConvertTo-NumeroIp $Ip) / $tamanho) -eq [math]::Floor((ConvertTo-NumeroIp $partes[0]) / $tamanho))
+    } catch { return $false }
+}
+
+function Test-IpPrivado([string]$Ip) {
+    foreach ($c in '10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16') { if (Test-IpNaRede $Ip $c) { return $true } }
+    return $false
+}
+
+# Redes IPv4 privadas das placas desta maquina (ex.: 192.168.2.0/24). APIPA, loopback e IP publico ficam de fora.
+function Get-RedesEmpresa {
+    $redes = foreach ($a in @(Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue)) {
+        $ip = "$($a.IPAddress)"
+        $prefixo = [int]$a.PrefixLength
+        if ($prefixo -lt 8 -or $prefixo -ge 32) { continue }
+        if (-not (Test-IpPrivado $ip)) { continue }
+        $tamanho = [math]::Pow(2, 32 - $prefixo)
+        $base = [int64]([math]::Floor((ConvertTo-NumeroIp $ip) / $tamanho) * $tamanho)
+        '{0}.{1}.{2}.{3}/{4}' -f [int64][math]::Floor($base / 16777216), ([int64][math]::Floor($base / 65536) % 256), ([int64][math]::Floor($base / 256) % 256), ($base % 256), $prefixo
+    }
+    return @($redes | Select-Object -Unique)
+}
+
+function ConvertTo-IpSimples([string]$Ip) { return ($Ip -replace '^::ffff:', '') }
+
+# Uma rodada de leitura: o que escuta, quem conectou, UDP de terceiros, compartilhamentos e impressora.
+function Get-AmostraFirewall([int]$Amostras = 6, [int]$IntervaloSegundos = 10) {
+    $svcPorProc = @{}
+    foreach ($s in Get-CimInstance Win32_Service -ErrorAction SilentlyContinue) {
+        if ($s.ProcessId) { $k = "$($s.ProcessId)"; $svcPorProc[$k] = @($svcPorProc[$k]) + $s.Name | Where-Object { $_ } }
+    }
+    $procs = @{}
+    foreach ($p in Get-Process -ErrorAction SilentlyContinue) { $procs["$($p.Id)"] = $p }
+
+    $escuta = @(Get-NetTCPConnection -State Listen -ErrorAction SilentlyContinue |
+        Where-Object { $_.LocalAddress -notin '127.0.0.1', '::1' } | Group-Object LocalPort | ForEach-Object {
+            $c = $_.Group[0]; $porta = [int]$_.Name; $idProc = "$($c.OwningProcess)"
+            $p = $procs[$idProc]
+            $nome = if ($p) { $p.ProcessName } else { '?' }
+            $caminho = if ($idProc -eq '4') { 'System' } elseif ($p) { $p.Path } else { $null }
+            [pscustomobject]@{
+                Porta = $porta; Processo = $nome; Caminho = $caminho
+                Servicos = (@($svcPorProc[$idProc]) | Select-Object -First 4) -join ', '
+                Sistema = [bool](($nome -in $ProcessosSistemaFw) -and ($porta -ge 49152 -or $porta -in 135, 5040, 5357, 7680))
+            }
+        })
+    $portas = @($escuta | ForEach-Object { $_.Porta })
+
+    $entradas = @{}
+    for ($i = 1; $i -le $Amostras; $i++) {
+        foreach ($c in @(Get-NetTCPConnection -State Established -ErrorAction SilentlyContinue | Where-Object { $portas -contains [int]$_.LocalPort })) {
+            $origem = ConvertTo-IpSimples "$($c.RemoteAddress)"
+            if ($origem -in '127.0.0.1', '::1' -or $origem -eq (ConvertTo-IpSimples "$($c.LocalAddress)")) { continue }
+            $entradas["$($c.LocalPort)|$origem"] = [pscustomobject]@{ Porta = [int]$c.LocalPort; Origem = $origem }
+        }
+        if ($i -lt $Amostras) { Start-Sleep -Seconds $IntervaloSegundos }
+    }
+
+    $udp = @(Get-NetUDPEndpoint -ErrorAction SilentlyContinue | Where-Object { $_.LocalAddress -notin '127.0.0.1', '::1' -and $_.LocalPort -lt 49152 } | ForEach-Object {
+            $p = $procs["$($_.OwningProcess)"]
+            $nome = if ($p) { $p.ProcessName } else { '?' }
+            if ($nome -notin $ProcessosSistemaFw -and $nome -notin $UdpIgnorarFw -and $nome -ne '?') { [pscustomobject]@{ Porta = [int]$_.LocalPort; Processo = $nome } }
+        } | Sort-Object Porta -Unique)
+
+    [pscustomobject]@{
+        Data = (Get-Date -Format 'yyyy-MM-dd')
+        Redes = @(Get-RedesEmpresa)
+        Escuta = $escuta
+        Entradas = @($entradas.Values)
+        UdpTerceiros = $udp
+        Compartilhamentos = @(Get-SmbShare -ErrorAction SilentlyContinue | ForEach-Object { $_.Name })
+        ImpressoraCompartilhada = [bool](@(Get-Printer -ErrorAction SilentlyContinue | Where-Object { $_.Shared }).Count -gt 0)
+    }
+}
+
+function New-LevantamentoVazio {
+    [pscustomobject]@{ Dias = @(); Redes = @(); Portas = @(); UdpTerceiros = @(); Compartilhamentos = @(); ImpressoraCompartilhada = $false }
+}
+
+function Read-LevantamentoFirewall([string]$Caminho) {
+    if (-not (Test-Path -LiteralPath $Caminho)) { return (New-LevantamentoVazio) }
+    try {
+        $l = Get-Content -Raw -LiteralPath $Caminho | ConvertFrom-Json -ErrorAction Stop
+        if (-not $l -or -not ($l.PSObject.Properties.Name -contains 'Dias')) { throw 'formato invalido' }
+    } catch {
+        Write-Warning "Levantamento de firewall ilegivel ($($_.Exception.Message)). Guardado como .corrompido; o levantamento recomeca."
+        Move-Item -LiteralPath $Caminho -Destination "$Caminho.corrompido" -Force
+        return (New-LevantamentoVazio)
+    }
+    [pscustomobject]@{
+        Dias = @($l.Dias | Where-Object { $_ }); Redes = @($l.Redes | Where-Object { $_ })
+        Portas = @($l.Portas | Where-Object { $_ }); UdpTerceiros = @($l.UdpTerceiros | Where-Object { $_ })
+        Compartilhamentos = @($l.Compartilhamentos | Where-Object { $_ }); ImpressoraCompartilhada = [bool]$l.ImpressoraCompartilhada
+    }
+}
+
+function Merge-LevantamentoFirewall($Levantamento, $Amostra) {
+    $mapa = [ordered]@{}
+    foreach ($p in @($Levantamento.Portas)) {
+        $mapa["$($p.Porta)"] = [pscustomobject]@{
+            Porta = [int]$p.Porta; Processo = $p.Processo; Caminho = $p.Caminho; Servicos = $p.Servicos; Sistema = [bool]$p.Sistema
+            Origens = @($p.Origens | Where-Object { $_ }); AmostrasComUso = [int]$p.AmostrasComUso; Primeira = $p.Primeira; Ultima = $p.Ultima
+        }
+    }
+    foreach ($e in @($Amostra.Escuta)) {
+        $k = "$($e.Porta)"
+        if (-not $mapa.Contains($k)) {
+            $mapa[$k] = [pscustomobject]@{ Porta = [int]$e.Porta; Processo = $e.Processo; Caminho = $e.Caminho; Servicos = $e.Servicos; Sistema = [bool]$e.Sistema; Origens = @(); AmostrasComUso = 0; Primeira = $Amostra.Data; Ultima = $Amostra.Data }
+        } else {
+            $o = $mapa[$k]; $o.Ultima = $Amostra.Data
+            if ($e.Caminho) { $o.Processo = $e.Processo; $o.Caminho = $e.Caminho; $o.Sistema = [bool]$e.Sistema }
+        }
+    }
+    foreach ($g in @($Amostra.Entradas) | Group-Object Porta) {
+        if ($mapa.Contains("$($g.Name)")) {
+            $o = $mapa["$($g.Name)"]
+            $o.Origens = @(@($o.Origens) + @($g.Group | ForEach-Object { $_.Origem }) | Where-Object { $_ } | Select-Object -Unique)
+            $o.AmostrasComUso = [int]$o.AmostrasComUso + 1
+        }
+    }
+    $udp = [ordered]@{}
+    foreach ($u in @($Levantamento.UdpTerceiros) + @($Amostra.UdpTerceiros)) { if ($u) { $udp["$($u.Porta)"] = $u } }
+    [pscustomobject]@{
+        Dias = @(@($Levantamento.Dias) + $Amostra.Data | Where-Object { $_ } | Select-Object -Unique)
+        Redes = @(@($Levantamento.Redes) + @($Amostra.Redes) | Where-Object { $_ } | Select-Object -Unique)
+        Portas = @($mapa.Values)
+        UdpTerceiros = @($udp.Values)
+        Compartilhamentos = @(@($Levantamento.Compartilhamentos) + @($Amostra.Compartilhamentos) | Where-Object { $_ } | Select-Object -Unique)
+        ImpressoraCompartilhada = [bool]($Levantamento.ImpressoraCompartilhada -or $Amostra.ImpressoraCompartilhada)
+    }
+}
+
+function Save-LevantamentoFirewall($Levantamento, [string]$Caminho) {
+    ConvertTo-Json -InputObject $Levantamento -Depth 6 | Set-Content -LiteralPath $Caminho -Encoding UTF8
+    Set-DonoAdministradores $Caminho
+}
+
+# Decide o que liberar. Funcao pura: so le o levantamento.
+function Get-PropostaFirewall($Levantamento) {
+    $regras = New-Object System.Collections.Generic.List[object]
+    $nao = New-Object System.Collections.Generic.List[object]
+    $alertas = New-Object System.Collections.Generic.List[string]
+    $redes = @($Levantamento.Redes | Where-Object { $_ })
+    if ($redes.Count -eq 0) { $alertas.Add('Nenhuma rede da empresa registrada: nada sera liberado.') }
+    $pastas = @($Levantamento.Compartilhamentos | Where-Object { $_ -and $_ -notmatch '\$$' })
+
+    foreach ($p in @($Levantamento.Portas) | Sort-Object { [int]$_.Porta }) {
+        if ($p.Sistema) { continue }
+        $porta = [int]$p.Porta
+        $origens = @($p.Origens | Where-Object { $_ })
+        foreach ($x in @($origens | Where-Object { -not (Test-IpPrivado $_) })) {
+            $alertas.Add("Porta $porta ($($p.Processo)): conexao de origem publica $x NAO sera liberada.")
+        }
+        $privadas = @($origens | Where-Object { Test-IpPrivado $_ })
+        $fora = @($privadas | Where-Object { $ip = $_; -not @($redes | Where-Object { Test-IpNaRede $ip $_ }).Count })
+        $motivo = if ($privadas.Count -gt 0) { 'conexoes observadas de ' + ($privadas -join ', ') }
+                  elseif ($porta -in $PortasBancoFw) { 'banco de dados' }
+                  elseif ($porta -eq 445 -and $pastas.Count -gt 0) { 'pasta compartilhada: ' + ($pastas -join ', ') }
+                  else { $null }
+        if (-not $motivo) {
+            $nao.Add([pscustomobject]@{ Porta = $porta; Processo = $p.Processo; Motivo = 'em escuta, mas sem uso observado' })
+            continue
+        }
+        $alvos = @($redes + $fora)
+        if ($alvos.Count -eq 0) { continue }
+        $desc = if ($DescricaoPortaFw.ContainsKey($porta)) { $DescricaoPortaFw[$porta] } else { $p.Processo }
+        $programa = if ($p.Caminho -and $p.Caminho -ne 'System') { $p.Caminho } else { $null }
+        $nome = ('WinSecCheck - {0} - TCP {1}' -f $desc, $porta) -replace "'", ''
+        $regras.Add([pscustomobject]@{ Nome = $nome; Tipo = 'Porta'; Porta = $porta; Programa = $programa; Origens = $alvos; Motivo = $motivo })
+    }
+
+    if ($redes.Count -gt 0) {
+        if ($Levantamento.ImpressoraCompartilhada) {
+            if (-not @($regras | Where-Object { $_.Porta -eq 445 }).Count) {
+                $regras.Add([pscustomobject]@{ Nome = 'WinSecCheck - Compartilhamento de arquivos - TCP 445'; Tipo = 'Porta'; Porta = 445; Programa = $null; Origens = $redes; Motivo = 'impressora compartilhada' })
+            }
+            $regras.Add([pscustomobject]@{ Nome = 'WinSecCheck - Impressora compartilhada - RPC 135'; Tipo = 'RPCEPMap'; Porta = 135; Programa = $null; Origens = $redes; Motivo = 'impressora compartilhada' })
+            $regras.Add([pscustomobject]@{ Nome = 'WinSecCheck - Impressora compartilhada - RPC dinamico'; Tipo = 'RPC'; Porta = 0; Programa = (Join-Path $env:SystemRoot 'System32\spoolsv.exe'); Origens = $redes; Motivo = 'impressora compartilhada' })
+        }
+        $regras.Add([pscustomobject]@{ Nome = 'WinSecCheck - Ping'; Tipo = 'Ping'; Porta = 0; Programa = $null; Origens = $redes; Motivo = 'teste de rede usado por varios sistemas' })
+    }
+
+    foreach ($u in @($Levantamento.UdpTerceiros | Where-Object { $_ })) {
+        $alertas.Add("UDP $($u.Porta) ($($u.Processo)): verificar se outras maquinas enviam dados para ele; nao liberado automaticamente.")
+    }
+    # .ToArray(): @() sobre List[string] gera 'Argument types do not match' no PowerShell 5.1
+    [pscustomobject]@{ Regras = $regras.ToArray(); NaoLiberadas = $nao.ToArray(); Alertas = $alertas.ToArray() }
+}
+
+# ---- Ativacao com volta automatica ----
+$ArquivoAtivacaoFw = 'firewall-ativado.json'
+$NomeTarefaVoltaFw = 'WinSecCheck-VoltaFirewall'
+$GrupoRegrasFw = 'WinSecCheck'
+
+# Firewall controlado por politica de dominio (GPO): a mudanca local seria ignorada ou desfeita
+function Test-FirewallPorGpo {
+    foreach ($perfil in 'DomainProfile', 'StandardProfile', 'PublicProfile') {
+        if ($null -ne (Get-RegValor "HKLM:\SOFTWARE\Policies\Microsoft\WindowsFirewall\$perfil" 'EnableFirewall')) { return $true }
+    }
+    return $false
+}
+
+# Firewall de outro produto (ESET, Kaspersky...) registrado na Central de Seguranca
+function Get-FirewallTerceiro {
+    $p = @(Get-CimInstance -Namespace 'root/SecurityCenter2' -ClassName FirewallProduct -ErrorAction SilentlyContinue |
+        Where-Object { $_.displayName -and $_.displayName -notmatch 'Windows' })
+    return (($p | ForEach-Object { $_.displayName }) -join ', ')
+}
+
+function Get-MotivosRecusaFirewall($Levantamento, $Proposta) {
+    $m = New-Object System.Collections.Generic.List[string]
+    if ($script:TipoProduto -ne 1) { $m.Add('Windows Server: a ativacao e so para estacoes. Use o WinSecServer.') }
+    $dias = @($Levantamento.Dias).Count
+    if ($dias -lt 5 -and -not $AceitarLevantamentoCurto) { $m.Add("Levantamento com $dias dia(s); o minimo e 5 dias distintos.") }
+    if (@($Levantamento.Redes).Count -eq 0) { $m.Add('Nenhuma rede da empresa registrada no levantamento.') }
+    foreach ($r in @($Proposta.Regras)) {
+        foreach ($o in @($r.Origens)) {
+            $ip = ($o -split '/')[0]
+            if (-not (Test-IpPrivado $ip)) { $m.Add("Regra '$($r.Nome)' teria origem publica ($o).") }
+        }
+    }
+    if (Test-FirewallPorGpo) { $m.Add('Firewall controlado por GPO de dominio: ajuste a politica no servidor de dominio.') }
+    $terceiro = Get-FirewallTerceiro
+    if ($terceiro) { $m.Add("Firewall de outro produto ativo ($terceiro): configure por ele.") }
+    foreach ($p in @(Get-NetFirewallProfile)) {
+        if ("$($p.DefaultOutboundAction)" -eq 'Block') { $m.Add("Perfil $($p.Name) bloqueia saida por padrao: ligar o firewall poderia cortar o Tactical.") }
+    }
+    if (Test-Path -LiteralPath (Join-Path $PastaSaida $ArquivoAtivacaoFw)) { $m.Add('Ja existe uma ativacao do WinSecCheck nesta maquina: use -Modo Desfazer antes de ativar de novo.') }
+    return $m.ToArray()
+}
+
+function Remove-RegraWinSecCheck([string]$Nome) {
+    Get-NetFirewallRule -DisplayName $Nome -ErrorAction SilentlyContinue |
+        Where-Object { $_.Group -eq $GrupoRegrasFw } | Remove-NetFirewallRule -ErrorAction SilentlyContinue
+}
+
+# Cria e confere cada liberacao. Se qualquer uma falhar, remove as ja criadas e lanca o erro.
+function New-RegrasWinSecCheck($Proposta) {
+    $criadas = New-Object System.Collections.Generic.List[string]
+    try {
+        foreach ($r in @($Proposta.Regras)) {
+            $p = @{ DisplayName = $r.Nome; Group = $GrupoRegrasFw; Direction = 'Inbound'; Action = 'Allow'; Profile = 'Any'; RemoteAddress = @($r.Origens); ErrorAction = 'Stop' }
+            switch ($r.Tipo) {
+                'Porta'    { $p.Protocol = 'TCP'; $p.LocalPort = "$($r.Porta)"; if ($r.Programa) { $p.Program = $r.Programa } }
+                'Ping'     { $p.Protocol = 'ICMPv4'; $p.IcmpType = '8' }
+                'RPCEPMap' { $p.Protocol = 'TCP'; $p.LocalPort = 'RPCEPMap' }
+                'RPC'      { $p.Protocol = 'TCP'; $p.LocalPort = 'RPC'; $p.Program = $r.Programa }
+                default    { throw "Tipo de regra desconhecido: $($r.Tipo)" }
+            }
+            Remove-RegraWinSecCheck $r.Nome
+            New-NetFirewallRule @p | Out-Null
+            $criadas.Add($r.Nome)
+            $confere = @(Get-NetFirewallRule -DisplayName $r.Nome -ErrorAction SilentlyContinue | Where-Object { $_.Group -eq $GrupoRegrasFw })
+            if ($confere.Count -ne 1) { throw "Regra '$($r.Nome)' nao confere depois de criada." }
+            $origens = @(($confere[0] | Get-NetFirewallAddressFilter).RemoteAddress)
+            if ($origens -contains 'Any') { throw "Regra '$($r.Nome)' ficou aberta para qualquer origem." }
+        }
+    } catch {
+        foreach ($n in $criadas) { Remove-RegraWinSecCheck $n }
+        throw
+    }
+    return $criadas.ToArray()
+}
+
+# Tarefa do Windows que, se ninguem confirmar, repoe cada perfil exatamente como estava antes da ativacao.
+function Register-VoltaFirewall([int]$Minutos, $PerfisSalvos) {
+    $partes = foreach ($p in @($PerfisSalvos)) {
+        if ($p.Perfil -notmatch '^(Domain|Private|Public)$' -or $p.Enabled -notmatch '^(True|False)$') { throw "Estado salvo invalido: $($p.Perfil)=$($p.Enabled)" }
+        "Set-NetFirewallProfile -Profile $($p.Perfil) -Enabled $($p.Enabled)"
+    }
+    $cmd = if (@($partes).Count) { @($partes) -join '; ' } else { 'exit 0' }
+    $ps = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+    $acao = New-ScheduledTaskAction -Execute $ps -Argument "-NoProfile -NonInteractive -ExecutionPolicy Bypass -Command `"$cmd`""
+    $gatilho = New-ScheduledTaskTrigger -Once -At ((Get-Date).AddMinutes($Minutos))
+    $cfg = New-ScheduledTaskSettingsSet -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Minutes 10)
+    $quem = New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest
+    Register-ScheduledTask -TaskName $NomeTarefaVoltaFw -TaskPath '\' -Action $acao -Trigger $gatilho -Settings $cfg -Principal $quem -Force -ErrorAction Stop | Out-Null
+    if (-not (Get-ScheduledTask -TaskName $NomeTarefaVoltaFw -ErrorAction SilentlyContinue)) { throw 'Tarefa de volta automatica nao foi criada.' }
+}
+
+# Desfaz uma ativacao a partir do estado salvo. Tolera o que ja foi desfeito (ex.: pela volta automatica).
+function Undo-FirewallEstado($Estado) {
+    foreach ($n in @($Estado.Regras)) { Remove-RegraWinSecCheck $n }
+    foreach ($p in @($Estado.Perfis)) { Set-NetFirewallProfile -Profile $p.Perfil -Enabled $p.Enabled -LogBlocked $p.LogBlocked -ErrorAction SilentlyContinue }
+    Unregister-ScheduledTask -TaskName $NomeTarefaVoltaFw -Confirm:$false -ErrorAction SilentlyContinue
+}
+
+function Invoke-FirewallAtivar {
+    Write-Etapa 'Firewall: ativacao com volta automatica'
+    $lev = Read-LevantamentoFirewall (Join-Path $PastaSaida $ArquivoLevantamentoFw)
+    $prop = Get-PropostaFirewall $lev
+    $motivos = @(Get-MotivosRecusaFirewall $lev $prop)
+    if ($motivos.Count -gt 0) {
+        foreach ($m in $motivos) { Add-Resultado 'Firewall' 'Ativacao recusada' 'Critico' $m }
+        Add-Acao 'Firewall' 'Ativacao recusada: nada foi alterado'
+        return 1
+    }
+    foreach ($r in $prop.Regras) { Write-Host "  Liberar: $($r.Nome) | origem $(@($r.Origens) -join ', ')" }
+    foreach ($a in $prop.Alertas) { Write-Host "  Verificar: $a" -ForegroundColor Yellow }
+    if (-not (Confirmar "Ligar o firewall com $(@($prop.Regras).Count) liberacao(oes)? Volta sozinho em $MinutosVolta min se nao for confirmado.")) {
+        Add-Acao 'Firewall' 'Ativacao nao confirmada (sem -Forcar): nada foi alterado'
+        return 0
+    }
+    $estado = [pscustomobject]@{
+        Data = (Get-Date -Format 's'); Regras = @(); Confirmado = $false
+        Perfis = @(Get-NetFirewallProfile | ForEach-Object { [pscustomobject]@{ Perfil = "$($_.Name)"; Enabled = "$($_.Enabled)"; LogBlocked = "$($_.LogBlocked)" } })
+    }
+    $marca = Join-Path $PastaSaida $ArquivoAtivacaoFw
+    try {
+        $estado.Regras = @(New-RegrasWinSecCheck $prop)
+        Register-VoltaFirewall $MinutosVolta $estado.Perfis
+        $estado | Add-Member -NotePropertyName VoltaAs -NotePropertyValue ((Get-Date).AddMinutes($MinutosVolta).ToString('dd/MM/yyyy HH:mm'))
+        ConvertTo-Json -InputObject $estado -Depth 4 | Set-Content -LiteralPath $marca -Encoding UTF8
+        Set-DonoAdministradores $marca
+        Set-NetFirewallProfile -Profile Domain, Private, Public -LogBlocked True -ErrorAction Stop
+        Set-NetFirewallProfile -Profile Domain, Private, Public -Enabled True -ErrorAction Stop
+        if (@(Get-NetFirewallProfile | Where-Object { "$($_.Enabled)" -ne 'True' }).Count) { throw 'Algum perfil nao ligou.' }
+    } catch {
+        Write-Host "  ERRO na ativacao: $($_.Exception.Message). Desfazendo tudo." -ForegroundColor Red
+        Undo-FirewallEstado $estado
+        Remove-Item -LiteralPath $marca -Force -ErrorAction SilentlyContinue
+        Add-Acao 'Firewall' "Ativacao falhou e foi desfeita: $($_.Exception.Message)"
+        return 1
+    }
+    foreach ($r in $prop.Regras) { Add-Resultado 'Firewall' "Liberado: $($r.Nome)" 'OK' "Origem $(@($r.Origens) -join ', ')" }
+    Add-Resultado 'Firewall' 'Firewall ligado' 'OK' "Registro de bloqueios em %SystemRoot%\System32\LogFiles\Firewall\pfirewall.log"
+    Add-Resultado 'Firewall' 'Volta automatica' 'Alerta' "As $($estado.VoltaAs) o firewall volta ao estado anterior. Teste com os usuarios e rode -Modo FirewallConfirmar -Forcar para manter."
+    Add-Acao 'Firewall' "Ativado com $(@($estado.Regras).Count) liberacao(oes); volta automatica as $($estado.VoltaAs)"
+    return 0
+}
+
+function Invoke-FirewallConfirmar {
+    $marca = Join-Path $PastaSaida $ArquivoAtivacaoFw
+    if (-not (Test-Path -LiteralPath $marca)) { Write-Host '  Nenhuma ativacao do firewall para confirmar.' -ForegroundColor Yellow; return 1 }
+    Unregister-ScheduledTask -TaskName $NomeTarefaVoltaFw -Confirm:$false -ErrorAction SilentlyContinue
+    if (Get-ScheduledTask -TaskName $NomeTarefaVoltaFw -ErrorAction SilentlyContinue) { Write-Host '  ERRO: nao foi possivel cancelar a volta automatica.' -ForegroundColor Red; return 1 }
+    $estado = Get-Content -Raw -LiteralPath $marca | ConvertFrom-Json
+    $estado.Confirmado = $true
+    ConvertTo-Json -InputObject $estado -Depth 4 | Set-Content -LiteralPath $marca -Encoding UTF8
+    Set-DonoAdministradores $marca
+    Add-Acao 'Firewall' 'Ativacao confirmada: volta automatica cancelada. Para voltar: -Modo Desfazer -Forcar'
+    Write-Host '  Confirmado: o firewall fica ligado. Para voltar: -Modo Desfazer -Forcar' -ForegroundColor Green
+    return 0
+}
+
+# Chamado pelo -Modo Desfazer antes das otimizacoes
+function Undo-FirewallAtivacao {
+    $marca = Join-Path $PastaSaida $ArquivoAtivacaoFw
+    if (-not (Test-Path -LiteralPath $marca)) { return }
+    Write-Etapa 'Desfazer ativacao do firewall'
+    if (-not (Confirmar 'Desfazer a ativacao do firewall (volta ao estado anterior)?')) { return }
+    $estado = Get-Content -Raw -LiteralPath $marca | ConvertFrom-Json
+    Undo-FirewallEstado $estado
+    Remove-Item -LiteralPath $marca -Force
+    Write-Host "  [RESTAURADO] Firewall: $(@($estado.Regras).Count) liberacao(oes) removida(s) e perfis como estavam em $($estado.Data)" -ForegroundColor Green
+    Add-Acao 'Desfazer: firewall' 'Restaurado'
+}
+
+function Invoke-LevantamentoFirewall {
+    Write-Etapa 'Firewall: levantamento (somente leitura)'
+    Write-Host "  Observando conexoes de entrada ($AmostrasFirewall leitura(s))..." -ForegroundColor Gray
+    $arquivo = Join-Path $PastaSaida $ArquivoLevantamentoFw
+    $lev = Merge-LevantamentoFirewall (Read-LevantamentoFirewall $arquivo) (Get-AmostraFirewall -Amostras $AmostrasFirewall)
+    Save-LevantamentoFirewall $lev $arquivo
+    $prop = Get-PropostaFirewall $lev
+    $dias = @($lev.Dias).Count
+    $stDias = if ($dias -ge 5) { 'OK' } else { 'Info' }
+    Add-Resultado 'Firewall' 'Levantamento' $stDias "$dias de 5 dia(s) minimo(s) acumulados. Redes da empresa: $(@($lev.Redes) -join ', ')"
+    foreach ($r in $prop.Regras) {
+        $prog = if ($r.Programa) { " | programa $($r.Programa)" } else { '' }
+        Add-Resultado 'Firewall' "Liberar: $($r.Nome)" 'Info' "Origem $(@($r.Origens) -join ', ')$prog | motivo: $($r.Motivo)"
+    }
+    foreach ($n in $prop.NaoLiberadas) { Add-Resultado 'Firewall' "Nao liberar: TCP $($n.Porta) ($($n.Processo))" 'Info' $n.Motivo }
+    foreach ($a in $prop.Alertas) { Add-Resultado 'Firewall' 'Verificar' 'Alerta' $a }
+    $perfis = (Get-NetFirewallProfile | ForEach-Object { "$($_.Name)=$($_.Enabled)" }) -join ' '
+    Add-Resultado 'Firewall' 'Situacao atual' 'Info' "$perfis. Nada foi alterado. Depois de 5 dias: -Modo FirewallAtivar -Forcar"
+}
+
 function Invoke-Correcao([string]$Id) {
     $ErrorActionPreference = 'Stop'
     switch -Regex ($Id) {
@@ -1375,7 +1788,8 @@ function Invoke-Correcao([string]$Id) {
         '^DefenderAssinaturas$' { Update-MpSignature; break }
         '^DefenderVarredura$'   { Write-Host '  Varredura rapida em andamento...'; Start-MpScan -ScanType QuickScan; break }
         '^DefenderPUA$'         { Set-MpPreference -PUAProtection Enabled; break }
-        '^Firewall$'            { Set-NetFirewallProfile -Profile Domain, Public, Private -Enabled True; break }
+        # Ligar o firewall sem liberacoes para (banco, pastas, equipamentos). So pelo fluxo seguro.
+        '^Firewall$'            { Add-Acao 'Firewall' 'Nao ligado automaticamente: use -Modo Firewall (levantamento) e depois -Modo FirewallAtivar -Forcar'; break }
         '^WindowsUpdate$'       { Install-AtualizacoesWindows; break }
         '^UAC$' {
             $pol = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System'
@@ -1633,6 +2047,7 @@ try {
     if ($script:CodigoSaida -eq 0) { switch ($Modo) {
         'Menu'      { Show-Menu }
         'Auditoria' { Invoke-Auditoria; [void](Export-Relatorio) }
+        'Firewall'  { Invoke-LevantamentoFirewall; [void](Export-Relatorio) }
         'Corrigir'  {
             $esc = if ($OtimizarDesempenho) { 'Todos' } else { 'Seguranca' }
             Invoke-Auditoria; New-PontoRestauracao; Invoke-Correcoes -Escopo $esc
@@ -1646,7 +2061,9 @@ try {
             Invoke-Auditoria; [void](Export-Relatorio)
         }
         'Desempenho' { [void](Invoke-OtimizacaoDesempenho) }
-        'Desfazer'   { Undo-Otimizacoes }
+        'Desfazer'   { Undo-FirewallAtivacao; Undo-Otimizacoes }
+        'FirewallAtivar'    { $script:CodigoSaida = Invoke-FirewallAtivar; [void](Export-Relatorio) }
+        'FirewallConfirmar' { $script:CodigoSaida = Invoke-FirewallConfirmar; [void](Export-Relatorio) }
     } }
 } catch {
     Write-Host "ERRO: $($_.Exception.Message) (linha $($_.InvocationInfo.ScriptLineNumber): $($_.InvocationInfo.Line.Trim()))" -ForegroundColor Red

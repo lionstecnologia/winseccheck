@@ -25,6 +25,7 @@ Do WinSecCheck (repassados):
 | Otimizar desempenho | `-Modo Desempenho -Forcar` |
 | Desfazer a última otimização | `-Modo Desfazer -Forcar` |
 | Segurança e desempenho completos (instala atualizações) | `-Modo Completo -Forcar` |
+| Firewall: levantamento, ativação, confirmação | `-Modo Firewall` · `-Modo FirewallAtivar -Forcar` · `-Modo FirewallConfirmar -Forcar` (ver seção abaixo) |
 
 Sem `-Forcar`, como SYSTEM, nada que exija confirmação é alterado.
 
@@ -48,6 +49,19 @@ Sem `-Forcar`, como SYSTEM, nada que exija confirmação é alterado.
 ## Códigos de saída
 `0` concluído · `1` erro, ou carregador recusou/não obteve o script (nada executado) · `2` menu pedido sem usuário.
 Mensagens e causas: skill `winseccheck-diagnostico`.
+
+## Ligar o firewall das estações sem quebrar nada
+Vale só para estações (Windows 10/11). Em Windows Server o WinSecCheck recusa; use o `WinSecServer.ps1`.
+
+1. **Levantamento (5 dias úteis, só leitura).** No Automation Manager, crie uma tarefa para as estações do cliente, de hora em hora, com os argumentos `-Modo Firewall`. Cada execução observa as conexões de entrada por cerca de 1 minuto (`-AmostrasFirewall 6`) e acumula tudo em `C:\ProgramData\WinSecCheck\levantamento-firewall.json`. Nada é alterado.
+2. **Ler a proposta.** Rode `-Modo Firewall` em uma estação e leia, no relatório, as linhas "Liberar", "Nao liberar" e "Verificar". Cada liberação vale só para a rede da empresa, nunca para a internet. "Verificar" (UDP e casos fora do padrão) é decisão do técnico.
+3. **Ativar uma máquina por vez**, com o usuário presente e começando pelas estações que não recebem nada: `-Modo FirewallAtivar -Forcar`. O script recusa e não muda nada quando: há menos de 5 dias de levantamento (para laboratório: `-AceitarLevantamentoCurto`), o firewall é controlado por GPO, existe outro firewall (ESET, Kaspersky...), algum perfil bloqueia saída ou já existe uma ativação não desfeita.
+4. **Rede de segurança.** A ativação cria a tarefa agendada `WinSecCheck-VoltaFirewall` (SYSTEM). Em 120 minutos (`-MinutosVolta`, de 30 a 480), se ninguém confirmar, ela devolve cada perfil ao estado anterior. Ela também roda depois de um reinício, se a máquina estava desligada na hora marcada.
+5. **Testar com os usuários**: sistemas, pastas compartilhadas, impressoras, acesso remoto. Bloqueios ficam registrados em `C:\Windows\System32\LogFiles\Firewall\pfirewall.log` (procure `DROP` com a porta de destino).
+6. **Decidir:**
+   - Funcionou: `-Modo FirewallConfirmar -Forcar` (cancela a volta automática; o firewall fica ligado).
+   - Algo parou: `-Modo Desfazer -Forcar` (remove só as regras `WinSecCheck - ...`, devolve os perfis como estavam e cancela a volta). Regras do cliente não são tocadas.
+7. Só depois de uma máquina confirmada, passe para as próximas do mesmo perfil.
 
 ## Rede
 Os agentes precisam acessar `github.com`, `api.github.com` (canal piloto), `objects.githubusercontent.com` e `release-assets.githubusercontent.com` (download dos arquivos da release). Sem acesso, o carregador usa a última cópia já verificada; na primeira execução, sem acesso, ele não executa nada.
