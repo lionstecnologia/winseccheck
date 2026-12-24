@@ -59,15 +59,22 @@ Uma porta entra na proposta se:
 1. teve conexão de entrada observada de outra máquina; **ou**
 2. está no catálogo de serviços essenciais e está em escuta: compartilhamento de arquivos 445 (se houver pasta compartilhada que não seja administrativa `$`), bancos 1433, 1521, 3050, 3306, 5432, 27017.
 
-Cada liberação é: entrada, TCP, a porta, **o programa** (caminho do executável, quando não for `System`), origem `LocalSubnet` + IPs privados observados fora da sub-rede, perfil `Any`, grupo `WinSecCheck`, nome `WinSecCheck - <descrição> - TCP <porta>`.
+Cada liberação é: entrada, TCP, a porta, **o programa** (caminho do executável, quando não for `System`), origem = **as sub-redes da empresa registradas no levantamento** (CIDR de cada placa de rede, ex.: `192.168.2.0/24`) + IPs privados observados fora delas, perfil `Any`, grupo `WinSecCheck`, nome `WinSecCheck - <descrição> - TCP <porta>`.
+Não usar a palavra-chave `LocalSubnet`: num notebook levado para outra rede (casa, Wi-Fi de café) ela liberaria a rede de lá.
+
+Itens do catálogo além das portas:
+- **Ping (ICMPv4 eco)** das sub-redes da empresa: sempre. Alguns sistemas testam com ping antes de conectar.
+- **Impressora compartilhada** (`Get-Printer` com `Shared`): além da 445, liberar `RPCEPMap` (135) e `RPC` dinâmico só para `spoolsv.exe`. Sem isso, imprimir de outra máquina para quando o firewall liga.
+- **UDP**: não dá para observar "conexões" UDP. Portas UDP em escuta de programas que não são do Windows aparecem no relatório como "verificar"; não entram na proposta automaticamente.
 Origens públicas (fora de 10/8, 172.16/12, 192.168/16) nunca entram: aparecem no relatório como alerta.
 Portas em escuta sem uso e fora do catálogo ficam listadas como "não liberada", com o motivo.
 
 ### Ativação (`FirewallAtivar`) — ordem fixa, cada passo verificado
-1. Recusa se: Windows Server; levantamento com menos de 5 dias distintos (exceto `-AceitarLevantamentoCurto`); alguma liberação proposta de origem pública; perfil com saída padrão "Bloquear"; sem ponto de restauração (mesma regra do `Desempenho`).
+1. Recusa (sai com 1, nada alterado) se: Windows Server; levantamento com menos de 5 dias distintos (exceto `-AceitarLevantamentoCurto`); alguma liberação proposta de origem pública; perfil com saída padrão "Bloquear"; firewall controlado por GPO de domínio (política em `HKLM:\SOFTWARE\Policies\Microsoft\WindowsFirewall`); outro produto de firewall registrado na Central de Segurança; já existe ativação do WinSecCheck não desfeita (use `Desfazer` antes).
+   Não exige ponto de restauração: o estado é salvo pelo próprio desfazer e há volta automática.
 2. Salva o estado atual (perfis ligados/desligados, registro de bloqueios) no desfazer.
 3. Cria as liberações e confere cada uma lendo de volta. Falhou uma → remove as criadas, não liga o firewall, sai com 1.
-4. Agenda a **volta automática**: tarefa do Windows `WinSecCheck-VoltaFirewall`, como SYSTEM, em `-MinutosVolta` (padrão 120), que devolve os perfis ao estado salvo. A ação é um comando fixo, sem arquivo externo.
+4. Agenda a **volta automática**: tarefa do Windows `WinSecCheck-VoltaFirewall`, como SYSTEM, em `-MinutosVolta` (padrão 120), que devolve os perfis ao estado salvo. A ação é um comando fixo, sem arquivo externo. "Executar assim que possível" ligado: se a máquina estiver desligada na hora, a volta acontece no próximo boot.
 5. Liga o registro de bloqueios (`LogBlocked`) e então os perfis.
 6. Confere: perfis ligados, liberações presentes, tarefa agendada. Falhou → desfaz tudo e sai com 1.
 7. Mostra: o que foi liberado, quando a volta automática acontece e o comando para confirmar.
@@ -80,6 +87,8 @@ O item `Firewall` deixa de ligar perfis diretamente. Passa a informar: "use o le
 ### Tactical
 Runbook em `docs/tactical.md`: tarefa de levantamento, leitura da proposta, ativação numa máquina por vez (primeiro as que não recebem nada, depois as que fazem papel de servidor), confirmação.
 
+Depois da volta automática, `Desfazer` continua funcionando (remove as regras do grupo e a tarefa, se ainda existirem) e uma nova ativação é permitida.
+
 ## Restrições
 - Windows PowerShell 5.1; cmdlets `NetSecurity`/`NetTCPIP` disponíveis desde Windows 8/2012.
 - Mesmo fluxo do projeto: testes Pester no CI, PR, release assinada.
@@ -88,4 +97,4 @@ Runbook em `docs/tactical.md`: tarefa de levantamento, leitura da proposta, ativ
 ## Decisões deixadas ao executor
 - Formato interno do JSON do levantamento.
 - Texto exato das mensagens.
-- Reaproveitar o código do `WinSecServer` copiando as funções para o WinSecCheck (os dois scripts são independentes e assinados separadamente) — chamada da Lions? Não: é decisão técnica do executor, registrada como tal.
+- Reaproveitar o código do `WinSecServer` copiando as funções para o WinSecCheck (os dois scripts são independentes e assinados separadamente). Decisão técnica do executor.
