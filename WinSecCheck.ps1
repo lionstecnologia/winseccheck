@@ -1659,9 +1659,13 @@ function New-RegrasWinSecCheck($Proposta) {
     return $criadas.ToArray()
 }
 
-# Tarefa do Windows que desliga de novo os perfis que estavam desligados, se ninguem confirmar.
-function Register-VoltaFirewall([int]$Minutos, [string[]]$PerfisDesligados) {
-    $cmd = if (@($PerfisDesligados).Count) { "Set-NetFirewallProfile -Profile $(@($PerfisDesligados) -join ',') -Enabled False" } else { 'exit 0' }
+# Tarefa do Windows que, se ninguem confirmar, repoe cada perfil exatamente como estava antes da ativacao.
+function Register-VoltaFirewall([int]$Minutos, $PerfisSalvos) {
+    $partes = foreach ($p in @($PerfisSalvos)) {
+        if ($p.Perfil -notmatch '^(Domain|Private|Public)$' -or $p.Enabled -notmatch '^(True|False)$') { throw "Estado salvo invalido: $($p.Perfil)=$($p.Enabled)" }
+        "Set-NetFirewallProfile -Profile $($p.Perfil) -Enabled $($p.Enabled)"
+    }
+    $cmd = if (@($partes).Count) { @($partes) -join '; ' } else { 'exit 0' }
     $ps = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
     $acao = New-ScheduledTaskAction -Execute $ps -Argument "-NoProfile -NonInteractive -ExecutionPolicy Bypass -Command `"$cmd`""
     $gatilho = New-ScheduledTaskTrigger -Once -At ((Get-Date).AddMinutes($Minutos))
@@ -1692,11 +1696,10 @@ function Invoke-FirewallAtivar {
         Data = (Get-Date -Format 's'); Regras = @(); Confirmado = $false
         Perfis = @(Get-NetFirewallProfile | ForEach-Object { [pscustomobject]@{ Perfil = "$($_.Name)"; Enabled = "$($_.Enabled)"; LogBlocked = "$($_.LogBlocked)" } })
     }
-    $desligados = @($estado.Perfis | Where-Object { $_.Enabled -ne 'True' } | ForEach-Object { $_.Perfil })
     $marca = Join-Path $PastaSaida $ArquivoAtivacaoFw
     try {
         $estado.Regras = @(New-RegrasWinSecCheck $prop)
-        Register-VoltaFirewall $MinutosVolta $desligados
+        Register-VoltaFirewall $MinutosVolta $estado.Perfis
         $estado | Add-Member -NotePropertyName VoltaAs -NotePropertyValue ((Get-Date).AddMinutes($MinutosVolta).ToString('dd/MM/yyyy HH:mm'))
         ConvertTo-Json -InputObject $estado -Depth 4 | Set-Content -LiteralPath $marca -Encoding UTF8
         Set-DonoAdministradores $marca
