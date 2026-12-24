@@ -62,7 +62,7 @@ param(
     [string]$PastaSaida = "$env:ProgramData\WinSecCheck"
 )
 
-$Versao = '2.0.0'
+$Versao = '2.0.1'
 
 # Codigos de saida (para Tactical RMM / tarefa agendada):
 #   0 = concluido   1 = erro   2 = modo interativo sem usuario (use -Modo ... -Forcar)
@@ -89,7 +89,8 @@ $Config = @{
     SegundosMaxBoot           = 90     # tempo de inicializacao (ate a area de trabalho pronta)
     MaxItensInicializacao     = 8
     DesgasteMaxSSD            = 80     # % de vida util consumida
-    TempMaxDisco              = 55     # graus Celsius
+    TempMaxSSD                = 70     # graus Celsius (SSD/NVMe trabalham normalmente ate ~70 C)
+    TempMaxHDD                = 55     # graus Celsius (disco mecanico)
     CargaCPUVarredura         = 30     # % maxima de CPU nas varreduras agendadas do Defender
     LimiteDescartaveisGB      = 1      # alerta acima disso em temporarios/caches
     SegundosMedicao           = 10
@@ -680,6 +681,20 @@ function Get-TipoMidia([string]$Letra) {
     return $tipo
 }
 
+# Limite de temperatura por tipo de disco: SSD/NVMe aguentam mais calor que disco mecanico
+function Get-LimiteTemperatura([string]$Tipo, [string]$Barramento) {
+    if ($Tipo -eq 'SSD' -or $Barramento -eq 'NVMe') { return $Config.TempMaxSSD }
+    return $Config.TempMaxHDD
+}
+
+# O proprio WinSecCheck (e o carregador que o chamou) nao entram na lista de maiores consumidores
+function Get-IdsProprios {
+    $ids = @($PID)
+    $pai = (Get-CimInstance Win32_Process -Filter "ProcessId=$PID" -ErrorAction SilentlyContinue).ParentProcessId
+    if ($pai) { $ids += [int]$pai }
+    return $ids
+}
+
 function Get-MedicaoDesempenho([int]$Segundos = 10) {
     # Mede CPU total, ocupacao e latencia do disco e o consumo de cada processo no periodo
     $nucleos = [Environment]::ProcessorCount
@@ -711,8 +726,9 @@ function Get-MedicaoDesempenho([int]$Segundos = 10) {
         if ($ops -gt 0 -and $ticks -ge 0) { $latMs = [math]::Round(($ticks / [double]$d1.Frequency_PerfTime) / $ops * 1000, 1) }
     }
 
+    $proprios = @(Get-IdsProprios)
     $lista = foreach ($p in Get-Process -ErrorAction SilentlyContinue) {
-        if ($p.Id -eq 0) { continue }
+        if ($p.Id -eq 0 -or $proprios -contains $p.Id) { continue }
         $pc = 0
         if ($t0.ContainsKey($p.Id)) {
             try { $pc = ($p.TotalProcessorTime.TotalMilliseconds - $t0[$p.Id]) / ($decorrido * $nucleos) * 100 } catch {}
@@ -1017,7 +1033,7 @@ function Test-Desempenho {
                 }
                 if ($rc.Temperature -gt 0) {
                     $partes += "$($rc.Temperature) C"
-                    if ($rc.Temperature -ge $Config.TempMaxDisco) { $st = 'Alerta'; $partes += 'temperatura alta (ventilacao)' }
+                    if ($rc.Temperature -ge (Get-LimiteTemperatura "$($pd.MediaType)" "$($pd.BusType)")) { $st = 'Alerta'; $partes += 'temperatura alta (ventilacao)' }
                 }
                 if ($rc.ReadErrorsUncorrected -gt 0) { $st = 'Critico'; $partes += "$($rc.ReadErrorsUncorrected) erros de leitura nao corrigidos: faca backup" }
                 if ($rc.PowerOnHours -gt 0) { $partes += "$($rc.PowerOnHours) h ligado" }
