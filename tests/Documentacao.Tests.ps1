@@ -34,4 +34,11 @@ Describe 'Contexto do projeto' {
         param($Arg)
         Get-Content -Raw (Join-Path $Raiz 'docs\tactical.md') | Should -Match ([regex]::Escape($Arg))
     }
+    It 'runbook do Tactical explica o firewall: <Arg>' -TestCases @(
+        @{ Arg = '-Modo Firewall' }, @{ Arg = 'FirewallAtivar' }, @{ Arg = 'FirewallConfirmar' },
+        @{ Arg = 'WinSecCheck-VoltaFirewall' }, @{ Arg = '-MinutosVolta' }, @{ Arg = 'pfirewall.log' }
+    ) {
+        param($Arg)
+        Get-Content -Raw (Join-Path $Raiz 'docs\tactical.md') | Should -Match ([regex]::Escape($Arg))
+    }
 }

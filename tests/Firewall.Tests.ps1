@@ -297,3 +297,35 @@ Describe 'Ativacao real no Windows (runner do CI)' {
         } finally { Remove-NetFirewallRule -DisplayName 'Regra do cliente (teste)' -ErrorAction SilentlyContinue }
     }
 }
+
+Describe 'Modos do firewall (execucao do script)' {
+    BeforeAll {
+        $script:PsExe = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+        $script:Script = Join-Path (Split-Path $PSScriptRoot -Parent) 'WinSecCheck.ps1'
+    }
+    It 'o parametro -Modo aceita <M>' -TestCases @(@{ M = 'Firewall' }, @{ M = 'FirewallAtivar' }, @{ M = 'FirewallConfirmar' }) {
+        param($M)
+        $cmd = Get-Command $Script
+        $cmd.Parameters['Modo'].Attributes.Where({ $_ -is [System.Management.Automation.ValidateSetAttribute] }).ValidValues | Should -Contain $M
+    }
+    It 'parametros com limites seguros' {
+        $p = (Get-Command $Script).Parameters
+        $r = $p['MinutosVolta'].Attributes.Where({ $_ -is [System.Management.Automation.ValidateRangeAttribute] })[0]
+        "$($r.MinRange)-$($r.MaxRange)" | Should -Be '30-480'
+        $p.ContainsKey('AceitarLevantamentoCurto') | Should -BeTrue
+    }
+    It 'FirewallAtivar sem levantamento recusa (saida 1) e nao muda nada' {
+        $pasta = Join-Path $TestDrive 'modo-ativar'
+        $antes = @(Get-NetFirewallRule).Count
+        $perfis = (Get-NetFirewallProfile | ForEach-Object { "$($_.Name)=$($_.Enabled)" }) -join ' '
+        & $PsExe -NoProfile -ExecutionPolicy Bypass -File $Script -Modo FirewallAtivar -Forcar -PastaSaida $pasta | Out-Null
+        $LASTEXITCODE | Should -Be 1
+        @(Get-NetFirewallRule).Count | Should -Be $antes
+        (Get-NetFirewallProfile | ForEach-Object { "$($_.Name)=$($_.Enabled)" }) -join ' ' | Should -Be $perfis
+    }
+    It 'FirewallConfirmar sem ativacao termina com 1 sem mudar nada' {
+        $pasta = Join-Path $TestDrive 'modo-confirmar'
+        & $PsExe -NoProfile -ExecutionPolicy Bypass -File $Script -Modo FirewallConfirmar -Forcar -PastaSaida $pasta | Out-Null
+        $LASTEXITCODE | Should -Be 1
+    }
+}
