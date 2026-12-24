@@ -10,3 +10,4 @@
 | 2026-12-23 | F5 | Carregador cadastrado no Tactical; `-Versao v2.0.0 -Modo Auditoria` ok em DESKTOP-84G4JS1 e DESKTOP-7Q32UD0 (Estação do Café). Achados: firewall desligado nos 3 perfis nas duas | Saída do Tactical | Lions |
 | 2026-12-24 | F6 | Proteção da `main`: PR obrigatório, check `ci`, vale para administradores, sem force push/exclusão; branches antigas apagadas | `gh api .../branches/main/protection` | Lions (executou) |
 | 2026-12-24 | — | Versão 2.0.1: acentos na saída do Tactical, limite de temperatura por tipo de disco, auditoria fora da própria medição, dica do canal estável | PR #4, check `ci` | — |
+| 2026-12-24 | Projeto firewall | Levantamento (`-Modo Firewall`), ativação com volta automática (`FirewallAtivar`), confirmação (`FirewallConfirmar`) e desfazer; Corrigir não liga mais o firewall sozinho | PR #5, check `ci` verde (153 testes, incluindo ativação real no Windows do CI) | Lions (aprovou design e plano no chat) |

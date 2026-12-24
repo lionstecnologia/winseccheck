@@ -45,6 +45,28 @@ Describe 'Listas protegidas' {
         param($Descricao, $Padrao)
         $Texto | Should -Not -Match $Padrao
     }
+
+    It 'fora das funcoes que devolvem o estado salvo, perfil do firewall so recebe -Enabled True' {
+        # Undo-FirewallEstado e Register-VoltaFirewall so repoem o estado gravado ANTES da ativacao do WinSecCheck
+        $erros = $null; $tokens = $null
+        $ast = [System.Management.Automation.Language.Parser]::ParseFile($Alvo, [ref]$tokens, [ref]$erros)
+        $permitidas = @('Undo-FirewallEstado', 'Register-VoltaFirewall')
+        $semPermitidas = $Texto
+        foreach ($f in $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $permitidas -contains $n.Name }, $true)) {
+            $semPermitidas = $semPermitidas.Replace($f.Extent.Text, '')
+        }
+        $semPermitidas | Should -Not -Match 'Set-NetFirewallProfile[^\r\n]*-Enabled\s+(?!True\b)'
+    }
+
+    It 'a volta automatica so usa o estado salvo, sem valor fixo de desligar' {
+        $erros = $null; $tokens = $null
+        $ast = [System.Management.Automation.Language.Parser]::ParseFile($Alvo, [ref]$tokens, [ref]$erros)
+        foreach ($nome in 'Undo-FirewallEstado', 'Register-VoltaFirewall') {
+            $f = $ast.Find({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $nome }, $true)
+            $f | Should -Not -BeNullOrEmpty
+            $f.Extent.Text | Should -Not -Match '(?i)-Enabled\s+(False|\$false|0)\b'
+        }
+    }
 }
 
 Describe 'Execucao sem usuario (SYSTEM)' {
