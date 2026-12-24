@@ -11,3 +11,4 @@
 | 2026-12-24 | F6 | Proteção da `main`: PR obrigatório, check `ci`, vale para administradores, sem force push/exclusão; branches antigas apagadas | `gh api .../branches/main/protection` | Lions (executou) |
 | 2026-12-24 | — | Versão 2.0.1: acentos na saída do Tactical, limite de temperatura por tipo de disco, auditoria fora da própria medição, dica do canal estável | PR #4, check `ci` | — |
 | 2026-12-24 | Projeto firewall | Levantamento (`-Modo Firewall`), ativação com volta automática (`FirewallAtivar`), confirmação (`FirewallConfirmar`) e desfazer; Corrigir não liga mais o firewall sozinho | PR #5, check `ci` verde (153 testes, incluindo ativação real no Windows do CI) | Lions (aprovou design e plano no chat) |
+| 2026-12-24 | — | Versão 2.1.0: junta os ajustes da 2.0.1 (PR #4) e o firewall das estações (PR #5); a tag `v2.0.1` não será criada | PR de versão, check `ci` verde | Lions (aprovou no chat) |
