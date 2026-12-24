@@ -175,3 +175,29 @@ Describe 'Initialize-PastaSaida' {
         } finally { Remove-Item $p -Recurse -Force -ErrorAction SilentlyContinue }
     }
 }
+
+Describe 'Ajustes 2.0.1' {
+    It 'limite de temperatura: <Tipo>/<Barramento> = <Limite> C' -TestCases @(
+        @{ Tipo = 'SSD'; Barramento = 'NVMe'; Limite = 70 },
+        @{ Tipo = 'SSD'; Barramento = 'SATA'; Limite = 70 },
+        @{ Tipo = 'Unspecified'; Barramento = 'NVMe'; Limite = 70 },
+        @{ Tipo = 'HDD'; Barramento = 'SATA'; Limite = 55 },
+        @{ Tipo = 'Unspecified'; Barramento = 'SATA'; Limite = 55 }
+    ) {
+        param($Tipo, $Barramento, $Limite)
+        Get-LimiteTemperatura $Tipo $Barramento | Should -Be $Limite
+    }
+
+    It 'o proprio processo e o processo que o chamou ficam fora da medicao' {
+        $ids = @(Get-IdsProprios)
+        $ids | Should -Contain $PID
+        $pai = (Get-CimInstance Win32_Process -Filter "ProcessId=$PID").ParentProcessId
+        $ids | Should -Contain ([int]$pai)
+        $m = Get-MedicaoDesempenho -Segundos 1
+        $nome = (Get-Process -Id $PID).ProcessName
+        $esperado = @(Get-Process -Name $nome | Where-Object { $_.Id -notin $ids }).Count
+        $linha = @($m.Processos | Where-Object { $_.Processo -eq $nome })
+        $real = if ($linha) { $linha[0].Instancias } else { 0 }
+        $real | Should -Be $esperado
+    }
+}
