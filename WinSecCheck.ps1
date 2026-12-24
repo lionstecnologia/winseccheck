@@ -35,6 +35,14 @@
         Diagnostico de lentidao + otimizacoes (pergunta antes de cada uma).
 .EXAMPLE
     .\WinSecCheck.ps1 -Modo Desfazer
+.EXAMPLE
+    .\WinSecCheck.ps1 -Modo Firewall
+    Levantamento do firewall (somente leitura). Rodar de hora em hora por 5 dias uteis.
+.EXAMPLE
+    .\WinSecCheck.ps1 -Modo FirewallAtivar -Forcar -MinutosVolta 120
+    Liga o firewall com as liberacoes propostas; volta sozinho em 120 min se nao for confirmado.
+.EXAMPLE
+    .\WinSecCheck.ps1 -Modo FirewallConfirmar -Forcar
         Reverte as otimizacoes de desempenho registradas na ultima execucao.
 
 .NOTES
@@ -51,7 +59,7 @@
 #Requires -Version 5.1
 [CmdletBinding()]
 param(
-    [ValidateSet('Menu', 'Auditoria', 'Corrigir', 'Completo', 'Desempenho', 'Desfazer', 'Firewall')]
+    [ValidateSet('Menu', 'Auditoria', 'Corrigir', 'Completo', 'Desempenho', 'Desfazer', 'Firewall', 'FirewallAtivar', 'FirewallConfirmar')]
     [string]$Modo = 'Menu',
     [switch]$Forcar,
     [ValidateRange(1, 30)][int]$AmostrasFirewall = 6,
@@ -1692,6 +1700,12 @@ function Invoke-FirewallAtivar {
         Add-Acao 'Firewall' 'Ativacao recusada: nada foi alterado'
         return 1
     }
+    foreach ($r in $prop.Regras) { Write-Host "  Liberar: $($r.Nome) | origem $(@($r.Origens) -join ', ')" }
+    foreach ($a in $prop.Alertas) { Write-Host "  Verificar: $a" -ForegroundColor Yellow }
+    if (-not (Confirmar "Ligar o firewall com $(@($prop.Regras).Count) liberacao(oes)? Volta sozinho em $MinutosVolta min se nao for confirmado.")) {
+        Add-Acao 'Firewall' 'Ativacao nao confirmada (sem -Forcar): nada foi alterado'
+        return 0
+    }
     $estado = [pscustomobject]@{
         Data = (Get-Date -Format 's'); Regras = @(); Confirmado = $false
         Perfis = @(Get-NetFirewallProfile | ForEach-Object { [pscustomobject]@{ Perfil = "$($_.Name)"; Enabled = "$($_.Enabled)"; LogBlocked = "$($_.LogBlocked)" } })
@@ -2048,6 +2062,8 @@ try {
         }
         'Desempenho' { [void](Invoke-OtimizacaoDesempenho) }
         'Desfazer'   { Undo-FirewallAtivacao; Undo-Otimizacoes }
+        'FirewallAtivar'    { $script:CodigoSaida = Invoke-FirewallAtivar; [void](Export-Relatorio) }
+        'FirewallConfirmar' { $script:CodigoSaida = Invoke-FirewallConfirmar; [void](Export-Relatorio) }
     } }
 } catch {
     Write-Host "ERRO: $($_.Exception.Message) (linha $($_.InvocationInfo.ScriptLineNumber): $($_.InvocationInfo.Line.Trim()))" -ForegroundColor Red

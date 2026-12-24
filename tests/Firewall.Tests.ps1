@@ -224,6 +224,7 @@ Describe 'Ativacao real no Windows (runner do CI)' {
         Save-LevTeste
         $script:TipoProduto = 1
         $MinutosVolta = 120
+        $Forcar = $true
         Mock Test-FirewallPorGpo { $false }
         Mock Get-FirewallTerceiro { '' }
     }
