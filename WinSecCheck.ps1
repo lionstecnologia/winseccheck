@@ -1575,7 +1575,8 @@ function Get-PropostaFirewall($Levantamento) {
     foreach ($u in @($Levantamento.UdpTerceiros | Where-Object { $_ })) {
         $alertas.Add("UDP $($u.Porta) ($($u.Processo)): verificar se outras maquinas enviam dados para ele; nao liberado automaticamente.")
     }
-    [pscustomobject]@{ Regras = @($regras); NaoLiberadas = @($nao); Alertas = @($alertas) }
+    # .ToArray(): @() sobre List[string] gera 'Argument types do not match' no PowerShell 5.1
+    [pscustomobject]@{ Regras = $regras.ToArray(); NaoLiberadas = $nao.ToArray(); Alertas = $alertas.ToArray() }
 }
 
 function Invoke-LevantamentoFirewall {
