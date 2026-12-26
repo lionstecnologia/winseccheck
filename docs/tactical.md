@@ -9,6 +9,20 @@ O Tactical executa o **carregador** (`WinSecCheck-Tactical.ps1`). Ele baixa o Wi
    - Default Timeout: 1800 · Script Arguments: `-Modo Auditoria`
 3. Só recadastre quando a Lions trocar o carregador (ex.: novo certificado).
 
+### Scripts prontos (o técnico não digita nada)
+Cadastre o mesmo `WinSecCheck-Tactical.ps1` mais duas vezes, mudando só o nome e os argumentos salvos. Depois é só botão direito > Run Script > escolher > Run.
+
+| Nome no Tactical | Script Arguments (salvos no cadastro) | Default Timeout | O que faz |
+| --- | --- | --- | --- |
+| `WinSecCheck - Diagnostico` | `-Modo Auditoria` | 1800 | Auditoria completa com medição em repouso de 3 min; mostra o "antes x agora" depois de uma otimização. Não altera nada |
+| `WinSecCheck - Otimizar` | `-Modo Otimizar -Forcar` | 3600 | Mede em repouso, cria ponto de restauração, aplica todos os ajustes de desempenho (com Desfazer), remove os apps indesejados da Store e limpa temporários |
+| `WinSecCheck - Desfazer` | `-Modo Desfazer -Forcar` | 1800 | Volta todos os ajustes ao estado original |
+
+- Durante o piloto de uma versão nova, os três levam `-Versao vX.Y.Z` na frente. Depois que a versão for promovida a estável, tire o `-Versao` dos três (uma vez só); daí em diante o carregador sempre busca a estável.
+- **Apps removidos pelo Otimizar não voltam com o Desfazer** (reinstalar pela Microsoft Store). A lista de apps protegidos (Store, Calculadora, Fotos, Bloco de Notas, Teams, Outlook, Office…) nunca é removida.
+- Rode o Otimizar fora do expediente, com o usuário avisado, e reinicie depois. No dia seguinte, rode o Diagnóstico para comparar o consumo em repouso.
+- O Otimizar nunca desliga Defender, Windows Update, firewall, indexação de pesquisa nem os agentes de suporte (Tactical, MeshCentral, Wazuh, GLPI). A linha "Agentes de suporte" mostra quanto eles consomem; remover um agente repetido é decisão da Lions.
+
 ## Argumentos
 Do carregador:
 | Argumento | Efeito |
@@ -22,7 +36,8 @@ Do WinSecCheck (repassados):
 | Para quê | Argumentos |
 | --- | --- |
 | Diagnóstico, sem alterar nada | `-Modo Auditoria` |
-| Otimizar desempenho | `-Modo Desempenho -Forcar` |
+| **Otimizar tudo (um clique)** | `-Modo Otimizar -Forcar` |
+| Otimizar só os ajustes reversíveis (sem remover apps) | `-Modo Desempenho -Forcar` |
 | Desfazer as otimizações (todas as pendentes, até o estado original) | `-Modo Desfazer -Forcar` |
 | Segurança e desempenho completos (instala atualizações) | `-Modo Completo -Forcar` |
 | Firewall: levantamento, ativação, confirmação | `-Modo Firewall` · `-Modo FirewallAtivar -Forcar` · `-Modo FirewallConfirmar -Forcar` (ver seção abaixo) |

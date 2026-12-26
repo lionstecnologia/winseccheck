@@ -6,7 +6,7 @@ Auditoria de segurança, diagnóstico de lentidão e otimização reversível de
 1. Nos clientes só roda script **assinado** com o certificado interno da Lions. Nenhum caminho pode executar código não assinado como SYSTEM sem `-PermitirSemAssinatura` explícito (só laboratório).
 2. Toda mudança entra por pull request para `main`, com o check `ci` verde. Nunca push direto na `main`.
 3. Nunca desligar Defender, Windows Update, firewall ou os agentes Wazuh, Tactical, MeshCentral, VPN e backup. Os testes em `tests/WinSecCheck.Tests.ps1` guardam essas listas.
-4. Toda otimização é reversível (`-Modo Desfazer`) e funciona como SYSTEM sem usuário logado.
+4. Toda otimização é reversível (`-Modo Desfazer`) e funciona como SYSTEM sem usuário logado. Única exceção, aprovada pela Lions em 26/12/2026: a remoção dos apps da Store dentro do `-Modo Otimizar` (um clique no Tactical) não tem Desfazer; a lista `$AppxProtegidos` continua valendo e o runbook avisa.
 5. Pastas de trabalho em `%ProgramData%\WinSecCheck` são só de Administradores e SYSTEM (`Protect-Pasta`). Não afrouxe.
 6. Chave privada, PFX e senha do certificado nunca aparecem no chat, em log, em arquivo do repositório ou em cliente. Do certificado, o Claude só recebe a impressão digital.
 7. Este repositório é **público**. Nome de cliente, nome de máquina e falha encontrada em cliente nunca entram em arquivo, commit, PR ou release: ficam no GLPI. Aqui, use "cliente piloto, chamado #N".
