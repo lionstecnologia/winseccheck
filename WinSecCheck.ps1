@@ -59,7 +59,7 @@
 #Requires -Version 5.1
 [CmdletBinding()]
 param(
-    [ValidateSet('Menu', 'Auditoria', 'Corrigir', 'Completo', 'Desempenho', 'Desfazer', 'Firewall', 'FirewallAtivar', 'FirewallConfirmar')]
+    [ValidateSet('Menu', 'Auditoria', 'Corrigir', 'Completo', 'Desempenho', 'Otimizar', 'Desfazer', 'Firewall', 'FirewallAtivar', 'FirewallConfirmar')]
     [string]$Modo = 'Menu',
     [switch]$Forcar,
     [ValidateRange(1, 30)][int]$AmostrasFirewall = 6,
@@ -413,9 +413,14 @@ function Undo-Otimizacoes {
     # rodou duas vezes, o registro mais novo guarda valores ja otimizados e so o mais antigo
     # guarda o estado original. O nome (desfazer_AAAAMMDD_HHMMSS) da a ordem.
     $arqs = @(Get-ChildItem -Path $PastaSaida -Filter 'desfazer_*.json' -ErrorAction SilentlyContinue | Sort-Object Name -Descending)
-    if ($arqs.Count -eq 0) { Write-Host '  Nenhuma otimizacao registrada para desfazer.' -ForegroundColor Green; return }
+    $medicao = Join-Path $PastaSaida 'medicao-repouso.json'
+    if ($arqs.Count -eq 0) {
+        Remove-Item -LiteralPath $medicao -Force -ErrorAction SilentlyContinue
+        Write-Host '  Nenhuma otimizacao registrada para desfazer.' -ForegroundColor Green; return
+    }
     $datas = ($arqs | ForEach-Object { $_.LastWriteTime.ToString('dd/MM/yyyy HH:mm') }) -join ', '
     if (-not (Confirmar "Desfazer $($arqs.Count) execucao(oes) de otimizacao ($datas) e voltar ao estado original?")) { return }
+    Remove-Item -LiteralPath $medicao -Force -ErrorAction SilentlyContinue
 
     foreach ($arq in $arqs) {
         Write-Host "  Registro $($arq.Name):" -ForegroundColor Gray
@@ -1471,6 +1476,30 @@ function Invoke-OtimizacaoDesempenho {
 # =====================================================================
 #  CORRECOES
 # =====================================================================
+# Um clique no Tactical: mede em repouso, aplica todos os ajustes de desempenho (com Desfazer),
+# remove os apps indesejados da Store (SEM Desfazer: excecao aprovada pela Lions) e limpa temporarios.
+function Invoke-Otimizar {
+    Write-Host 'Otimizacao completa: mede o consumo em repouso, aplica os ajustes (com Desfazer), remove apps indesejados da Store e limpa temporarios.' -ForegroundColor Cyan
+    Invoke-Auditoria -SoDesempenho
+    $antes = Get-Nota -Desempenho
+    if (-not (Confirmar 'Aplicar a otimizacao completa? (ajustes com Desfazer; apps removidos so voltam reinstalando pela Store)')) {
+        Add-Acao 'Otimizar' 'Nao confirmado (sem -Forcar): nada foi alterado'
+        return (Export-Relatorio)
+    }
+    if ($script:Medicao -and -not (Test-Path -LiteralPath (Join-Path $PastaSaida 'medicao-repouso.json'))) { Save-MedicaoRepouso $script:Medicao }
+    New-PontoRestauracao
+    Invoke-Correcoes -Escopo Desempenho
+    Remove-Bloatware
+    if (-not $script:LimpezaFeita) { Clear-ArquivosTemporarios }
+    Write-Host "`nReavaliando..." -ForegroundColor Cyan
+    $script:SegundosMedicaoForcado = 10
+    try { Invoke-Auditoria -SoDesempenho } finally { $script:SegundosMedicaoForcado = $null }
+    Write-Host ("Nota de desempenho: {0} -> {1}/100." -f $antes, (Get-Nota -Desempenho)) -ForegroundColor Green
+    Write-Host 'Reinicie o computador. Depois de um dia de uso, rode o Diagnostico para ver o consumo em repouso antes x agora.' -ForegroundColor Green
+    Write-Host 'Para voltar os ajustes: Desfazer (os apps removidos so voltam pela Microsoft Store).' -ForegroundColor Green
+    return (Export-Relatorio)
+}
+
 function New-PontoRestauracao {
     if ($SemPontoRestauracao) { return }
     Write-Etapa 'Ponto de restauracao'
@@ -2257,6 +2286,7 @@ try {
             Invoke-Auditoria; [void](Export-Relatorio)
         }
         'Desempenho' { [void](Invoke-OtimizacaoDesempenho) }
+        'Otimizar'   { [void](Invoke-Otimizar) }
         'Desfazer'   { Undo-FirewallAtivacao; Undo-Otimizacoes }
         'FirewallAtivar'    { $script:CodigoSaida = Invoke-FirewallAtivar; [void](Export-Relatorio) }
         'FirewallConfirmar' { $script:CodigoSaida = Invoke-FirewallConfirmar; [void](Export-Relatorio) }
