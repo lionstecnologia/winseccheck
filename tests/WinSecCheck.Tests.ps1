@@ -223,3 +223,68 @@ Describe 'Ajustes 2.0.1' {
         $real | Should -Be $esperado
     }
 }
+
+Describe 'Ajustes 2.1.1' {
+    Context 'Desfazer com execucoes repetidas' {
+        BeforeEach {
+            $script:Chave = 'HKCU:\Software\LionsTesteWSC211'
+            Remove-Item $script:Chave -Recurse -Force -ErrorAction SilentlyContinue
+            New-Item $script:Chave -Force | Out-Null
+            New-ItemProperty $script:Chave -Name 'Existente' -Value 3 -PropertyType DWord -Force | Out-Null
+            $script:Desfazer.Clear()
+            Get-ChildItem $Saida -Filter 'desf*_*.json' -ErrorAction SilentlyContinue | Remove-Item -Force
+        }
+        AfterEach { Remove-Item $script:Chave -Recurse -Force -ErrorAction SilentlyContinue }
+
+        It 'duas otimizacoes seguidas: Desfazer volta ao valor ORIGINAL e desfaz os dois registros' {
+            $Forcar = $true
+            # Cada execucao real tem seu proprio carimbo; aqui o nome de cada registro e fixado depois de salvo
+            function Save-Como([string]$Nome) {
+                Save-Desfazer
+                Get-ChildItem $Saida -Filter 'desfazer_*.json' | Where-Object { $_.Name -notmatch '^desfazer_20260101_' } |
+                    Rename-Item -NewName $Nome
+                $script:Desfazer.Clear()
+            }
+            Set-RegValorComBackup $script:Chave 'Existente' 7
+            Set-RegValorComBackup $script:Chave 'Novo' 1
+            Save-Como 'desfazer_20260101_000001.json'
+            # segunda execucao (ex.: o Tactical repetiu o comando): o "original" gravado ja e o otimizado
+            Set-RegValorComBackup $script:Chave 'Existente' 7
+            Set-RegValorComBackup $script:Chave 'Novo' 1
+            Save-Como 'desfazer_20260101_000002.json'
+            @(Get-ChildItem $Saida -Filter 'desfazer_*.json').Count | Should -Be 2
+
+            Undo-Otimizacoes
+
+            (Get-ItemProperty $script:Chave).Existente | Should -Be 3
+            (Get-Item $script:Chave).GetValueNames() | Should -Not -Contain 'Novo'
+            @(Get-ChildItem $Saida -Filter 'desfazer_*.json').Count | Should -Be 0
+            @(Get-ChildItem $Saida -Filter 'desfeito_*.json').Count | Should -Be 2
+        }
+    }
+
+    Context 'Texto no console sem depender da codificacao do Tactical' {
+        It 'acentos vindos do Windows saem sem acento no console e ficam intactos no relatorio' {
+            $antes = $script:Resultados.Count
+            $nome = 'Servi' + [char]0x00E7 + 'o de Seguran' + [char]0x00E7 + 'a ' + [char]0x00C1 + 'gil'
+            $saida = (Add-Resultado 'Teste' 'Item' 'Info' $nome 6>&1 | Out-String)
+            $saida | Should -Match 'Servico de Seguranca Agil'
+            ($saida -replace '[\x00-\x7F]', '') | Should -BeNullOrEmpty
+            $script:Resultados[$antes].Detalhe | Should -Be $nome
+            $script:Resultados.RemoveAt($antes)
+        }
+    }
+
+    Context 'Mensagem sobre aplicativos indesejados' {
+        It 'diz o comando certo e avisa que a remocao nao tem Desfazer' {
+            Mock Get-BloatwareInstalado { [pscustomobject]@{ Name = 'Microsoft.XboxGamingOverlay' } }
+            Mock Get-Win32Suspeitos { }
+            $antes = $script:Resultados.Count
+            Test-Software 6>$null
+            $r = $script:Resultados | Select-Object -Skip $antes | Where-Object Item -eq 'Bloatware (Store)'
+            $r.Detalhe | Should -Match '-Modo Corrigir -RemoverBloatware -Forcar'
+            $r.Detalhe | Should -Match 'sem Desfazer'
+            while ($script:Resultados.Count -gt $antes) { $script:Resultados.RemoveAt($antes) }
+        }
+    }
+}
