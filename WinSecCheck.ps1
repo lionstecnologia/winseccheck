@@ -149,7 +149,7 @@ $GuidEquilibrado    = '381b4222-f694-41f0-9685-ff5bb260df2e'
 $GuidAltoDesempenho = '8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c'
 
 # Correcoes que pertencem ao escopo de desempenho
-$IdsDesempenho = @('PlanoEnergia', 'EfeitosVisuais', 'Inicializacao', 'OtimizarDisco', 'DefenderCPU', 'Pagefile', 'LimpezaTemp', 'PoliticasMemoria')
+$IdsDesempenho = @('PlanoEnergia', 'EfeitosVisuais', 'Inicializacao', 'OtimizarDisco', 'DefenderCPU', 'Pagefile', 'LimpezaTemp', 'PoliticasMemoria', 'ServicosFundo')
 
 # Apps da Store considerados indesejados (aceita curingas)
 $BloatwareAppx = @(
@@ -165,7 +165,8 @@ $BloatwareAppx = @(
     'MicrosoftTeams', 'Clipchamp.Clipchamp', 'MicrosoftCorporationII.MicrosoftFamily',
     'king.com.*', '*CandyCrush*', 'SpotifyAB.SpotifyMusic', 'Disney.*', 'Facebook.*',
     '*TikTok*', '*Instagram*', 'AmazonVideo.PrimeVideo', '*Netflix*', '*Twitter*',
-    'BytedancePte.Ltd.TikTok', '*McAfee*', '*Duolingo*', '*HiddenCity*', '*MarchofEmpires*'
+    'BytedancePte.Ltd.TikTok', '*McAfee*', '*Duolingo*', '*HiddenCity*', '*MarchofEmpires*',
+    'Microsoft.Copilot'
 )
 
 # Apps que NUNCA devem ser removidos (protecao contra erro na lista acima)
@@ -190,6 +191,24 @@ $PoliticasMemoria = @(
     @{ Caminho = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\CloudContent'; Nome = 'DisableConsumerAccountStateContent'; Valor = 1; Desc = 'Sem conteudo promocional da conta' }
     @{ Caminho = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\Explorer'; Nome = 'DisableSearchBoxSuggestions'; Valor = 1; Desc = 'Busca do Iniciar sem resultados da web' }
     @{ Caminho = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\GameDVR'; Nome = 'AllowGameDVR'; Valor = 0; Desc = 'Gravacao em segundo plano do Game Bar desligada' }
+    @{ Caminho = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\DataCollection'; Nome = 'AllowTelemetry'; Valor = 1; Desc = 'Telemetria no minimo permitido' }
+    # 0 = HTTP sem compartilhar com outros PCs. NUNCA 100 (a Microsoft avisa que causa falhas de download)
+    @{ Caminho = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\DeliveryOptimization'; Nome = 'DODownloadMode'; Valor = 0; Desc = 'Atualizacoes sem envio para outros PCs (Windows Update continua normal)' }
+)
+
+# Servicos de fundo desativados pela otimizacao (com Desfazer). NUNCA: Defender, Windows Update,
+# firewall, BFE, indexacao (busca do Outlook) nem agentes de suporte.
+$ServicosFundo = @(
+    @{ Nome = 'DiagTrack' }               # telemetria (Experiencias do Usuario Conectado)
+    @{ Nome = 'SysMain'; SoHDD = $true }  # so atrapalha em disco mecanico
+)
+
+# Tarefas de telemetria desativadas (se existirem). A 'Microsoft Compatibility Appraiser' fica de
+# fora: o Windows Update usa os dados dela para liberar atualizacoes de versao.
+$TarefasFundo = @(
+    @{ Caminho = '\Microsoft\Windows\Application Experience\'; Nome = 'ProgramDataUpdater' }
+    @{ Caminho = '\Microsoft\Windows\Customer Experience Improvement Program\'; Nome = 'Consolidator' }
+    @{ Caminho = '\Microsoft\Windows\Customer Experience Improvement Program\'; Nome = 'UsbCeip' }
 )
 
 # Programas Win32 que merecem revisao manual (nao sao removidos automaticamente)
@@ -425,6 +444,14 @@ function Undo-Otimizacoes {
                     'Defender'     { Set-MpPreference -ScanAvgCPULoadFactor ([int]$d.Valor) -ErrorAction Stop; $desc = 'Carga de CPU do Defender' }
                     'Tarefa'       { Disable-ScheduledTask -TaskPath $d.Caminho -TaskName $d.Nome -ErrorAction Stop | Out-Null; $desc = "Tarefa $($d.Nome)" }
                     'Pagefile'     { $desc = 'Arquivo de paginacao (mantido automatico: e o recomendado)' }
+                    'Servico' {
+                        if ($d.Valor -notin 'auto', 'delayed-auto', 'demand') { throw "modo invalido: $($d.Valor)" }
+                        $saidaSc = & sc.exe config $d.Nome start= $d.Valor 2>&1
+                        if ($LASTEXITCODE -ne 0) { throw "sc.exe: $saidaSc" }
+                        if ($d.Rodando) { Start-Service -Name $d.Nome -ErrorAction SilentlyContinue }
+                        $desc = "Servico $($d.Nome)"
+                    }
+                    'TarefaAtiva'  { Enable-ScheduledTask -TaskPath $d.Caminho -TaskName $d.Nome -ErrorAction Stop | Out-Null; $desc = "Tarefa $($d.Nome)" }
                     default        { $desc = $d.Tipo }
                 }
                 Write-Host "  [RESTAURADO] $desc" -ForegroundColor Green
@@ -1202,6 +1229,7 @@ function Test-Desempenho {
     } else {
         Add-Resultado 'Desempenho' 'Processos em segundo plano' 'OK' 'Edge, Widgets e Recall sem processos desnecessarios'
     }
+    Add-ResultadoServicosFundo
 
     # ---- Arquivos descartaveis ----
     Write-Host '  Calculando espaco ocupado por temporarios e caches...' -ForegroundColor DarkGray
@@ -1245,6 +1273,55 @@ function Set-EfeitosVisuaisDesempenho {
         Set-RegValorComBackup "$r\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize" 'EnableTransparency' 0
         Set-RegValorComBackup "$r\Software\Microsoft\Windows\DWM" 'EnableAeroPeek' 0
         Add-Acao 'Efeitos visuais' "Ajustados para desempenho (usuario $($u.Nome); vale no proximo logon)"
+    }
+}
+
+function Get-ServicosFundoAlvo([string]$TipoDisco) {
+    return @($ServicosFundo | Where-Object { -not $_.SoHDD -or $TipoDisco -eq 'HDD' } | ForEach-Object { $_.Nome })
+}
+
+function Get-ServicosFundoPendentes {
+    $pend = New-Object System.Collections.Generic.List[string]
+    foreach ($n in (Get-ServicosFundoAlvo (Get-TipoMidia $env:SystemDrive))) {
+        $sv = Get-CimInstance -ClassName Win32_Service -Filter "Name='$n'" -ErrorAction SilentlyContinue
+        if ($sv -and $sv.StartMode -in 'Auto', 'Manual') { $pend.Add("servico $n ativo") }
+    }
+    foreach ($t in $TarefasFundo) {
+        $tk = Get-ScheduledTask -TaskPath $t.Caminho -TaskName $t.Nome -ErrorAction SilentlyContinue
+        if ($tk -and "$($tk.State)" -ne 'Disabled') { $pend.Add("tarefa $($t.Nome) ativa") }
+    }
+    return $pend.ToArray()
+}
+
+function Add-ResultadoServicosFundo {
+    $pend = @(Get-ServicosFundoPendentes)
+    if ($pend.Count) {
+        Add-Resultado 'Desempenho' 'Telemetria e servicos de fundo' 'Alerta' ("$($pend.Count) ajuste(s) pendente(s): " + ($pend -join '; ')) 'ServicosFundo'
+    } else {
+        Add-Resultado 'Desempenho' 'Telemetria e servicos de fundo' 'OK' 'Telemetria e servicos de fundo ajustados'
+    }
+}
+
+# Unico lugar do script que desativa servico: so os da lista $ServicosFundo, com registro para o Desfazer
+function Set-ServicosFundo {
+    foreach ($n in (Get-ServicosFundoAlvo (Get-TipoMidia $env:SystemDrive))) {
+        $sv = Get-CimInstance -ClassName Win32_Service -Filter "Name='$n'" -ErrorAction SilentlyContinue
+        if (-not $sv -or $sv.StartMode -notin 'Auto', 'Manual') { continue }
+        $modo = if ($sv.StartMode -eq 'Manual') { 'demand' }
+                elseif ((Get-RegValor "HKLM:\SYSTEM\CurrentControlSet\Services\$n" 'DelayedAutostart') -eq 1) { 'delayed-auto' }
+                else { 'auto' }
+        $saida = & sc.exe config $n start= disabled 2>&1
+        if ($LASTEXITCODE -ne 0) { throw "sc.exe config $n falhou: $saida" }
+        $script:Desfazer.Add([pscustomobject]@{ Tipo = 'Servico'; Nome = $n; Valor = $modo; Rodando = ($sv.State -eq 'Running') })
+        if ($sv.State -eq 'Running') { Stop-Service -Name $n -Force -ErrorAction SilentlyContinue }
+        Add-Acao "Servico $n" 'Desativado'
+    }
+    foreach ($t in $TarefasFundo) {
+        $tk = Get-ScheduledTask -TaskPath $t.Caminho -TaskName $t.Nome -ErrorAction SilentlyContinue
+        if (-not $tk -or "$($tk.State)" -eq 'Disabled') { continue }
+        Disable-ScheduledTask -TaskPath $t.Caminho -TaskName $t.Nome -ErrorAction Stop | Out-Null
+        $script:Desfazer.Add([pscustomobject]@{ Tipo = 'TarefaAtiva'; Caminho = $t.Caminho; Nome = $t.Nome })
+        Add-Acao "Tarefa $($t.Nome)" 'Desativada'
     }
 }
 
@@ -1933,6 +2010,7 @@ function Invoke-Correcao([string]$Id) {
         '^DefenderCPU$'    { Set-DefenderCargaCPU; break }
         '^Pagefile$'       { Set-PagefileAutomatico; break }
         '^PoliticasMemoria$' { Set-PoliticasMemoria; break }
+        '^ServicosFundo$'    { Set-ServicosFundo; break }
         '^Servico:(.+)$' {
             $n = $Matches[1]
             Set-Service -Name $n -StartupType Automatic -ErrorAction SilentlyContinue
