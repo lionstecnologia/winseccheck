@@ -450,6 +450,7 @@ function Undo-Otimizacoes {
                     'Tarefa'       { Disable-ScheduledTask -TaskPath $d.Caminho -TaskName $d.Nome -ErrorAction Stop | Out-Null; $desc = "Tarefa $($d.Nome)" }
                     'Pagefile'     { $desc = 'Arquivo de paginacao (mantido automatico: e o recomendado)' }
                     'Servico' {
+                        if (@($ServicosFundo | ForEach-Object { $_.Nome }) -notcontains $d.Nome) { throw "servico fora da lista do WinSecCheck: $($d.Nome)" }
                         if ($d.Valor -notin 'auto', 'delayed-auto', 'demand') { throw "modo invalido: $($d.Valor)" }
                         $saidaSc = & sc.exe config $d.Nome start= $d.Valor 2>&1
                         if ($LASTEXITCODE -ne 0) { throw "sc.exe: $saidaSc" }
