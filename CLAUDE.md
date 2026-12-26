@@ -9,6 +9,7 @@ Auditoria de segurança, diagnóstico de lentidão e otimização reversível de
 4. Toda otimização é reversível (`-Modo Desfazer`) e funciona como SYSTEM sem usuário logado.
 5. Pastas de trabalho em `%ProgramData%\WinSecCheck` são só de Administradores e SYSTEM (`Protect-Pasta`). Não afrouxe.
 6. Chave privada, PFX e senha do certificado nunca aparecem no chat, em log, em arquivo do repositório ou em cliente. Do certificado, o Claude só recebe a impressão digital.
+7. Este repositório é **público**. Nome de cliente, nome de máquina e falha encontrada em cliente nunca entram em arquivo, commit, PR ou release: ficam no GLPI. Aqui, use "cliente piloto, chamado #N".
 
 ## O que exige autorização da Lions (pedir, uma de cada vez, antes de fazer)
 - Criar ou alterar ambiente, segredo ou proteção de branch no GitHub.

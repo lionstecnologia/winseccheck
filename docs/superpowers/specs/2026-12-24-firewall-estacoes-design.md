@@ -3,12 +3,12 @@
 Data: 2026-12-24 | Pedido: Lions Tecnologia | Abordagem escolhida pelo Claude a pedido da Lions ("veja o que for melhor"), com a exigência de que nada possa causar desastre.
 
 ## Intenção
-Nos clientes da Lions o firewall do Windows está desligado nas estações (visto em DESKTOP-84G4JS1 e DESKTOP-7Q32UD0) porque, quando foi ligado, sistemas pararam: banco de dados acessado por outras máquinas, pastas compartilhadas (ex.: ProDoctor `licenca`/`update`), equipamentos clínicos que enviam exames pela rede (ex.: Tomey EM-3000 → Data Transfer na porta 80). Queremos ligar o firewall liberando só o que é usado, só para a rede interna, com volta garantida.
+Ligar o firewall do Windows em estações sem liberar antes o que elas recebem da rede faz sistemas pararem: banco de dados acessado por outras máquinas, pastas compartilhadas (ex.: ProDoctor `licenca`/`update`), equipamentos clínicos que enviam exames pela rede (ex.: Tomey EM-3000 → Data Transfer na porta 80). Queremos ligar o firewall liberando só o que é usado, só para a rede interna, com volta garantida.
 
 ## Fatos levantados (24/12/2026)
 - O que para é sempre **tráfego de entrada**. Saída continua liberada com o firewall ligado (Tactical, AnyDesk, navegador, OneDrive não são afetados), desde que a ação padrão de saída do perfil seja "Permitir".
 - Estações que só *consomem* (abrem a pasta do servidor, acessam o banco) não precisam de regra de entrada.
-- O servidor ProDoctor da Visionmed (Windows Server 2012 R2, PowerShell 5.1) já está com firewall ligado e regras `WinSecServer - …` (5432 e 445, só `LocalSubnet`), geradas pelo `WinSecServer.ps1`. O método funciona em produção.
+- O método já funciona em produção em um servidor: firewall ligado com regras `WinSecServer - …`, só para `LocalSubnet`, geradas pelo `WinSecServer.ps1`.
 - `WinSecServer.ps1` já tem o motor: portas em escuta + processo + serviços (`Get-PortasEscuta`), observação de conexões (`Watch-Conexoes`), regras existentes (`Get-RegrasFirewall`, `Find-RegraQueLibera`) e geração de regras só para a rede local (`Invoke-AnaliseFirewall`).
 - A correção atual do WinSecCheck (`Corrigir`/`Completo`, item `Firewall`) liga os três perfis **sem criar liberações**. É o cenário de desastre.
 
