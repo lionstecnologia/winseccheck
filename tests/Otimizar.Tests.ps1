@@ -191,3 +191,59 @@ Describe 'Otimizacoes novas' {
         }
     }
 }
+
+Describe 'Modo Otimizar' {
+    BeforeAll {
+        $script:Arq = Join-Path $Saida 'medicao-repouso.json'
+    }
+    BeforeEach {
+        Remove-Item $Arq -Force -ErrorAction SilentlyContinue
+        $script:Ordem = New-Object System.Collections.Generic.List[string]
+        Mock Invoke-Auditoria {
+            $script:Ordem.Add("Auditoria:$([int]$script:SegundosMedicaoForcado)")
+            $script:Medicao = [pscustomobject]@{ CPU = 30; RAM = 85 }
+        }
+        Mock Get-Nota { 50 }
+        Mock New-PontoRestauracao { $script:Ordem.Add('Ponto') }
+        Mock Invoke-Correcoes { $script:Ordem.Add("Correcoes:$Escopo") }
+        Mock Remove-Bloatware { $script:Ordem.Add('Apps') }
+        Mock Clear-ArquivosTemporarios { $script:Ordem.Add('Temporarios') }
+        Mock Export-Relatorio { 0 }
+    }
+
+    It 'o parametro -Modo aceita Otimizar' {
+        $cmd = Get-Command (Join-Path (Split-Path $PSScriptRoot -Parent) 'WinSecCheck.ps1')
+        $cmd.Parameters['Modo'].Attributes.Where({ $_ -is [System.Management.Automation.ValidateSetAttribute] }).ValidValues | Should -Contain 'Otimizar'
+    }
+
+    It 'sem confirmacao (SYSTEM sem -Forcar) so mede: nada e alterado e a medicao nao e gravada' {
+        Mock Confirmar { $false }
+        Invoke-Otimizar 6>$null | Out-Null
+        ($script:Ordem -join ' > ') | Should -Be 'Auditoria:0'
+        Test-Path $Arq | Should -BeFalse
+    }
+
+    It 'confirmado: mede, grava o antes, ponto de restauracao, ajustes, apps, temporarios e reavalia rapido' {
+        Mock Confirmar { $true }
+        $script:LimpezaFeita = $false
+        Invoke-Otimizar 6>$null | Out-Null
+        ($script:Ordem -join ' > ') | Should -Be 'Auditoria:0 > Ponto > Correcoes:Desempenho > Apps > Temporarios > Auditoria:10'
+        (Get-Content -Raw $Arq | ConvertFrom-Json).CPU | Should -Be 30
+        $script:SegundosMedicaoForcado | Should -BeNullOrEmpty
+    }
+
+    It 'rodar de novo nao apaga a medicao de antes da primeira otimizacao' {
+        Mock Confirmar { $true }
+        Save-MedicaoRepouso ([pscustomobject]@{ CPU = 77; RAM = 90 })
+        Invoke-Otimizar 6>$null | Out-Null
+        (Get-Content -Raw $Arq | ConvertFrom-Json).CPU | Should -Be 77
+    }
+
+    It 'o Desfazer apaga a medicao de antes (a proxima otimizacao mede de novo)' {
+        Save-MedicaoRepouso ([pscustomobject]@{ CPU = 77; RAM = 90 })
+        Get-ChildItem $Saida -Filter 'desfazer_*.json' -ErrorAction SilentlyContinue | Remove-Item -Force
+        $Forcar = $true
+        Undo-Otimizacoes 6>$null
+        Test-Path $Arq | Should -BeFalse
+    }
+}
