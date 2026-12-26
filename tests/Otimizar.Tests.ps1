@@ -82,3 +82,112 @@ Describe 'Medicao em repouso' {
         ($m.PorPid | Select-Object -First 1).PSObject.Properties.Name | Should -Contain 'Caminho'
     }
 }
+
+Describe 'Otimizacoes novas' {
+    BeforeAll {
+        $script:Texto = Get-Content -Raw (Join-Path (Split-Path $PSScriptRoot -Parent) 'WinSecCheck.ps1')
+        $script:ServicosQueNuncaMudam = @('WinDefend', 'WdNisSvc', 'SecurityHealthService', 'Sense', 'wuauserv', 'UsoSvc',
+            'WaaSMedicSvc', 'BITS', 'mpssvc', 'BFE', 'EventLog', 'CryptSvc', 'wscsvc', 'Dnscache', 'WSearch',
+            'tacticalrmm', 'Mesh Agent', 'WazuhSvc', 'glpi-agent', 'AnyDesk', 'DoSvc')
+    }
+
+    It 'politica <Nome> = <Valor> faz parte dos ajustes de segundo plano' -TestCases @(
+        @{ Caminho = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\DataCollection'; Nome = 'AllowTelemetry'; Valor = 1 },
+        @{ Caminho = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\DeliveryOptimization'; Nome = 'DODownloadMode'; Valor = 0 }
+    ) {
+        param($Caminho, $Nome, $Valor)
+        $p = $PoliticasMemoria | Where-Object { $_.Nome -eq $Nome }
+        $p | Should -Not -BeNullOrEmpty
+        $p.Caminho | Should -Be $Caminho
+        $p.Valor | Should -Be $Valor
+    }
+
+    It 'Delivery Optimization nunca usa o modo 100 (a Microsoft proibe: falhas de download)' {
+        $Texto | Should -Not -Match 'DODownloadMode[^\r\n]*Valor\s*=\s*100'
+    }
+
+    It 'o app Copilot entra na lista de remocao e nao esta protegido' {
+        $BloatwareAppx | Should -Contain 'Microsoft.Copilot'
+        ($AppxProtegidos | Where-Object { 'Microsoft.Copilot' -like $_ }) | Should -BeNullOrEmpty
+    }
+
+    It 'nenhum servico de fundo esta entre os que nunca mudam' {
+        $conflito = @($ServicosFundo | Where-Object { $ServicosQueNuncaMudam -contains $_.Nome })
+        ($conflito | ForEach-Object Nome) -join ', ' | Should -BeNullOrEmpty
+    }
+
+    It 'a tarefa Compatibility Appraiser fica de fora (Windows Update usa os dados dela)' {
+        ($TarefasFundo | Where-Object { $_.Nome -like '*Appraiser*' }) | Should -BeNullOrEmpty
+    }
+
+    It 'so Set-ServicosFundo desativa servico, e so os da lista' {
+        $erros = $null; $tokens = $null
+        $ast = [System.Management.Automation.Language.Parser]::ParseInput($Texto, [ref]$tokens, [ref]$erros)
+        $f = $ast.Find({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Set-ServicosFundo' }, $true)
+        $f | Should -Not -BeNullOrEmpty
+        $resto = $Texto.Replace($f.Extent.Text, '')
+        $resto | Should -Not -Match '(?i)start=\s*disabled'
+        $resto | Should -Not -Match '(?i)StartupType\s+Disabled'
+    }
+
+    It 'SysMain so entra com disco mecanico; DiagTrack sempre' {
+        @(Get-ServicosFundoAlvo 'SSD') | Should -Not -Contain 'SysMain'
+        @(Get-ServicosFundoAlvo 'SSD') | Should -Contain 'DiagTrack'
+        @(Get-ServicosFundoAlvo 'HDD') | Should -Contain 'SysMain'
+    }
+
+    Context 'Aplicar e desfazer de verdade no Windows do CI' {
+        BeforeAll {
+            $script:Svc = 'WSCTesteSvc'
+            if (-not (Get-Service $Svc -ErrorAction SilentlyContinue)) {
+                New-Service -Name $Svc -BinaryPathName "$env:SystemRoot\System32\notepad.exe" -StartupType Manual | Out-Null
+            }
+            $script:Svc2 = 'WSCTesteSvcDesligado'
+            if (-not (Get-Service $Svc2 -ErrorAction SilentlyContinue)) {
+                New-Service -Name $Svc2 -BinaryPathName "$env:SystemRoot\System32\notepad.exe" -StartupType Disabled | Out-Null
+            }
+            $acao = New-ScheduledTaskAction -Execute "$env:SystemRoot\System32\cmd.exe" -Argument '/c exit 0'
+            Register-ScheduledTask -TaskPath '\WinSecCheckTeste\' -TaskName 'TarefaFundo' -Action $acao -Force | Out-Null
+        }
+        AfterAll {
+            & sc.exe delete $Svc | Out-Null
+            & sc.exe delete $Svc2 | Out-Null
+            Unregister-ScheduledTask -TaskPath '\WinSecCheckTeste\' -TaskName 'TarefaFundo' -Confirm:$false -ErrorAction SilentlyContinue
+        }
+        BeforeEach {
+            $script:Desfazer.Clear()
+            Get-ChildItem $Saida -Filter 'desf*_*.json' -ErrorAction SilentlyContinue | Remove-Item -Force
+        }
+
+        It 'desativa servico e tarefa, ignora o que nao existe, e o Desfazer volta exatamente como estava' {
+            $ServicosFundo = @(@{ Nome = $Svc }, @{ Nome = $Svc2 }, @{ Nome = 'ServicoQueNaoExiste' })
+            $TarefasFundo = @(@{ Caminho = '\WinSecCheckTeste\'; Nome = 'TarefaFundo' }, @{ Caminho = '\WinSecCheckTeste\'; Nome = 'NaoExiste' })
+            Mock Get-TipoMidia { 'SSD' }
+            { Set-ServicosFundo } | Should -Not -Throw
+            (Get-CimInstance Win32_Service -Filter "Name='$Svc'").StartMode | Should -Be 'Disabled'
+            (Get-ScheduledTask -TaskPath '\WinSecCheckTeste\' -TaskName 'TarefaFundo').State | Should -Be 'Disabled'
+            # o que ja estava desligado nao e registrado (o Desfazer nao pode liga-lo)
+            @($script:Desfazer | Where-Object { $_.Nome -eq $Svc2 }).Count | Should -Be 0
+            Save-Desfazer
+            $script:Desfazer.Clear()
+            $Forcar = $true
+            Undo-Otimizacoes 6>$null
+            (Get-CimInstance Win32_Service -Filter "Name='$Svc'").StartMode | Should -Be 'Manual'
+            (Get-CimInstance Win32_Service -Filter "Name='$Svc2'").StartMode | Should -Be 'Disabled'
+            (Get-ScheduledTask -TaskPath '\WinSecCheckTeste\' -TaskName 'TarefaFundo').State | Should -Not -Be 'Disabled'
+        }
+
+        It 'a auditoria aponta o ajuste pendente com a correcao ServicosFundo' {
+            $ServicosFundo = @(@{ Nome = $Svc })
+            $TarefasFundo = @()
+            Mock Get-TipoMidia { 'SSD' }
+            $antes = $script:Resultados.Count
+            Add-ResultadoServicosFundo 6>$null
+            $r = $script:Resultados | Select-Object -Skip $antes | Where-Object Correcao -eq 'ServicosFundo'
+            $r | Should -Not -BeNullOrEmpty
+            $r.Detalhe | Should -Match $Svc
+            while ($script:Resultados.Count -gt $antes) { $script:Resultados.RemoveAt($antes) }
+            $IdsDesempenho | Should -Contain 'ServicosFundo'
+        }
+    }
+}
