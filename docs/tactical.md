@@ -23,7 +23,7 @@ Do WinSecCheck (repassados):
 | --- | --- |
 | Diagnóstico, sem alterar nada | `-Modo Auditoria` |
 | Otimizar desempenho | `-Modo Desempenho -Forcar` |
-| Desfazer a última otimização | `-Modo Desfazer -Forcar` |
+| Desfazer as otimizações (todas as pendentes, até o estado original) | `-Modo Desfazer -Forcar` |
 | Segurança e desempenho completos (instala atualizações) | `-Modo Completo -Forcar` |
 | Firewall: levantamento, ativação, confirmação | `-Modo Firewall` · `-Modo FirewallAtivar -Forcar` · `-Modo FirewallConfirmar -Forcar` (ver seção abaixo) |
 
