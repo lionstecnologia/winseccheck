@@ -380,52 +380,51 @@ function Save-Desfazer {
 
 function Undo-Otimizacoes {
     Write-Etapa 'Desfazer otimizacoes de desempenho'
-    # Desfaz TODOS os registros pendentes, do mais novo para o mais antigo: se a otimizacao
-    # rodou duas vezes, o registro mais novo guarda valores ja otimizados e so o mais antigo
-    # guarda o estado original. O nome (desfazer_AAAAMMDD_HHMMSS) da a ordem.
-    $arqs = @(Get-ChildItem -Path $PastaSaida -Filter 'desfazer_*.json' -ErrorAction SilentlyContinue | Sort-Object Name -Descending)
+    $arqs = @(Get-ChildItem -Path $PastaSaida -Filter 'desfazer_*.json' -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending)
     if ($arqs.Count -eq 0) { Write-Host '  Nenhuma otimizacao registrada para desfazer.' -ForegroundColor Green; return }
-    $datas = ($arqs | ForEach-Object { $_.LastWriteTime.ToString('dd/MM/yyyy HH:mm') }) -join ', '
-    if (-not (Confirmar "Desfazer $($arqs.Count) execucao(oes) de otimizacao ($datas) e voltar ao estado original?")) { return }
-
-    foreach ($arq in $arqs) {
-        Write-Host "  Registro $($arq.Name):" -ForegroundColor Gray
-        # No PowerShell 5.1 o ConvertFrom-Json devolve a lista inteira como UM objeto; o ForEach-Object a desmonta
-        $itens = @(Get-Content -LiteralPath $arq.FullName -Raw | ConvertFrom-Json | ForEach-Object { $_ })
-        [array]::Reverse($itens)
-        foreach ($d in $itens) {
-            try {
-                switch ($d.Tipo) {
-                    'Registro' {
-                        if ($d.Existia) {
-                            $v = $d.Valor
-                            switch ($d.TipoValor) {
-                                'Binary'      { $v = [Convert]::FromBase64String([string]$v) }
-                                'MultiString' { $v = [string[]]@($v) }
-                                'DWord'       { $v = [int]$v }
-                                'QWord'       { $v = [long]$v }
-                            }
-                            Set-RegValor $d.Caminho $d.Nome $v $d.TipoValor
-                        } else {
-                            Remove-ItemProperty -LiteralPath $d.Caminho -Name $d.Nome -ErrorAction SilentlyContinue
-                        }
-                        $desc = "$($d.Caminho)\$($d.Nome)"
-                    }
-                    'PlanoEnergia' { powercfg /setactive $d.Valor | Out-Null; $desc = 'Plano de energia' }
-                    'Defender'     { Set-MpPreference -ScanAvgCPULoadFactor ([int]$d.Valor) -ErrorAction Stop; $desc = 'Carga de CPU do Defender' }
-                    'Tarefa'       { Disable-ScheduledTask -TaskPath $d.Caminho -TaskName $d.Nome -ErrorAction Stop | Out-Null; $desc = "Tarefa $($d.Nome)" }
-                    'Pagefile'     { $desc = 'Arquivo de paginacao (mantido automatico: e o recomendado)' }
-                    default        { $desc = $d.Tipo }
-                }
-                Write-Host "  [RESTAURADO] $desc" -ForegroundColor Green
-                Add-Acao "Desfazer: $desc" 'Restaurado'
-            } catch {
-                Write-Host "  [FALHA] $($d.Tipo) $($d.Nome): $($_.Exception.Message)" -ForegroundColor Red
-                Add-Acao "Desfazer: $($d.Tipo) $($d.Nome)" "Falha: $($_.Exception.Message)"
-            }
-        }
-        Rename-Item -LiteralPath $arq.FullName -NewName ($arq.Name -replace '^desfazer_', 'desfeito_') -ErrorAction SilentlyContinue
+    $arq = $arqs[0]
+    if (-not $Forcar -and -not $script:ComoSystem -and $arqs.Count -gt 1) {
+        for ($i = 0; $i -lt $arqs.Count; $i++) { Write-Host ("  {0}. {1}" -f ($i + 1), $arqs[$i].LastWriteTime.ToString('dd/MM/yyyy HH:mm')) }
+        $esc = Read-Host 'Qual execucao desfazer? [1 = mais recente]'
+        if ($esc -match '^\d+$' -and [int]$esc -ge 1 -and [int]$esc -le $arqs.Count) { $arq = $arqs[[int]$esc - 1] }
     }
+    if (-not (Confirmar "Desfazer as otimizacoes de $($arq.LastWriteTime.ToString('dd/MM/yyyy HH:mm'))?")) { return }
+
+    # No PowerShell 5.1 o ConvertFrom-Json devolve a lista inteira como UM objeto; o ForEach-Object a desmonta
+    $itens = @(Get-Content -LiteralPath $arq.FullName -Raw | ConvertFrom-Json | ForEach-Object { $_ })
+    [array]::Reverse($itens)
+    foreach ($d in $itens) {
+        try {
+            switch ($d.Tipo) {
+                'Registro' {
+                    if ($d.Existia) {
+                        $v = $d.Valor
+                        switch ($d.TipoValor) {
+                            'Binary'      { $v = [Convert]::FromBase64String([string]$v) }
+                            'MultiString' { $v = [string[]]@($v) }
+                            'DWord'       { $v = [int]$v }
+                            'QWord'       { $v = [long]$v }
+                        }
+                        Set-RegValor $d.Caminho $d.Nome $v $d.TipoValor
+                    } else {
+                        Remove-ItemProperty -LiteralPath $d.Caminho -Name $d.Nome -ErrorAction SilentlyContinue
+                    }
+                    $desc = "$($d.Caminho)\$($d.Nome)"
+                }
+                'PlanoEnergia' { powercfg /setactive $d.Valor | Out-Null; $desc = 'Plano de energia' }
+                'Defender'     { Set-MpPreference -ScanAvgCPULoadFactor ([int]$d.Valor) -ErrorAction Stop; $desc = 'Carga de CPU do Defender' }
+                'Tarefa'       { Disable-ScheduledTask -TaskPath $d.Caminho -TaskName $d.Nome -ErrorAction Stop | Out-Null; $desc = "Tarefa $($d.Nome)" }
+                'Pagefile'     { $desc = 'Arquivo de paginacao (mantido automatico: e o recomendado)' }
+                default        { $desc = $d.Tipo }
+            }
+            Write-Host "  [RESTAURADO] $desc" -ForegroundColor Green
+            Add-Acao "Desfazer: $desc" 'Restaurado'
+        } catch {
+            Write-Host "  [FALHA] $($d.Tipo) $($d.Nome): $($_.Exception.Message)" -ForegroundColor Red
+            Add-Acao "Desfazer: $($d.Tipo) $($d.Nome)" "Falha: $($_.Exception.Message)"
+        }
+    }
+    Rename-Item -LiteralPath $arq.FullName -NewName ($arq.Name -replace '^desfazer_', 'desfeito_') -ErrorAction SilentlyContinue
     Write-Host '  Concluido. Efeitos visuais e inicializacao voltam ao normal apos sair e entrar novamente no Windows.' -ForegroundColor Green
 }
 
