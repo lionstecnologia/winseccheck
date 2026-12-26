@@ -177,6 +177,17 @@ Describe 'Otimizacoes novas' {
             (Get-ScheduledTask -TaskPath '\WinSecCheckTeste\' -TaskName 'TarefaFundo').State | Should -Not -Be 'Disabled'
         }
 
+        It 'o Desfazer recusa servico fora da lista (registro adulterado nao liga nada)' {
+            $ServicosFundo = @(@{ Nome = $Svc })
+            & sc.exe config $Svc2 start= disabled | Out-Null
+            $item = [pscustomobject]@{ Tipo = 'Servico'; Nome = $Svc2; Valor = 'auto'; Rodando = $false }
+            ConvertTo-Json -InputObject @($item) | Set-Content (Join-Path $Saida 'desfazer_20260101_000003.json') -Encoding UTF8
+            $Forcar = $true
+            $saida = (Undo-Otimizacoes 6>&1 | Out-String)
+            $saida | Should -Match 'FALHA'
+            (Get-CimInstance Win32_Service -Filter "Name='$Svc2'").StartMode | Should -Be 'Disabled'
+        }
+
         It 'a auditoria aponta o ajuste pendente com a correcao ServicosFundo' {
             $ServicosFundo = @(@{ Nome = $Svc })
             $TarefasFundo = @()
