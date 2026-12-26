@@ -107,8 +107,18 @@ $Config = @{
     TempMaxHDD                = 55     # graus Celsius (disco mecanico)
     CargaCPUVarredura         = 30     # % maxima de CPU nas varreduras agendadas do Defender
     LimiteDescartaveisGB      = 1      # alerta acima disso em temporarios/caches
-    SegundosMedicao           = 10
+    SegundosMedicao           = 180    # medicao em repouso (5 s com -Rapido)
 }
+
+# Agentes de suporte: aparecem a parte na medicao. NUNCA sao desligados pelo WinSecCheck.
+$AgentesSuporte = @(
+    @{ Nome = 'Tactical (tacticalrmm)'; Processos = @('tacticalrmm') }
+    @{ Nome = 'MeshAgent';              Processos = @('MeshAgent') }
+    @{ Nome = 'Wazuh';                  Processos = @('wazuh-agent', 'ossec-agent') }
+    @{ Nome = 'GLPI-Agent';             Processos = @('glpi-agent'); Caminho = '*\GLPI-Agent\*' }
+    @{ Nome = 'AnyDesk';                Processos = @('AnyDesk') }
+    @{ Nome = 'DWService';              Processos = @('dwagsvc', 'dwagent', 'DWAgentMon') }
+)
 
 # Programas de inicializacao que NUNCA sao desativados (seguranca, drivers, acesso remoto oficial)
 $InicializacaoEssencial = @(
@@ -249,7 +259,7 @@ function Initialize-PastaSaida([string]$Caminho) {
     $nossa = [IO.Path]::GetFullPath((Join-Path $env:ProgramData 'WinSecCheck')).TrimEnd('\')
     $dentroDaNossa = ($cheio -eq $nossa) -or $cheio.StartsWith("$nossa\", [StringComparison]::OrdinalIgnoreCase)
     if ($dentroDaNossa -or -not (Test-Path -LiteralPath $cheio)) {
-        Protect-Pasta $cheio @('desfazer_*.json', 'levantamento-firewall.json', 'firewall-ativado.json')
+        Protect-Pasta $cheio @('desfazer_*.json', 'levantamento-firewall.json', 'firewall-ativado.json', 'medicao-repouso.json')
     } else {
         New-Item -ItemType Directory -Path $cheio -Force | Out-Null
         Write-Warning "Pasta de saida '$cheio' ja existia fora de $nossa : permissoes NAO alteradas. Registros de desfazer nela nao ficam protegidos."
@@ -762,7 +772,9 @@ function Get-MedicaoDesempenho([int]$Segundos = 10) {
         if ($t0.ContainsKey($p.Id)) {
             try { $pc = ($p.TotalProcessorTime.TotalMilliseconds - $t0[$p.Id]) / ($decorrido * $nucleos) * 100 } catch {}
         }
-        [pscustomobject]@{ Nome = $p.ProcessName; CPU = [double]$pc; RAM = [double]$p.WorkingSet64 }
+        $cam = ''
+        try { if ($p.Path) { $cam = [string]$p.Path } } catch {}
+        [pscustomobject]@{ Id = $p.Id; Nome = $p.ProcessName; CPU = [double]$pc; RAM = [double]$p.WorkingSet64; Caminho = $cam }
     }
     $procs = @($lista | Group-Object Nome | ForEach-Object {
         [pscustomobject]@{
@@ -779,6 +791,8 @@ function Get-MedicaoDesempenho([int]$Segundos = 10) {
         DiscoOcup   = if ($ocup.Count) { [math]::Round(($ocup | Measure-Object -Average).Average, 0) } else { $null }
         LatenciaMs  = $latMs
         Processos   = $procs
+        PorPid      = @($lista)
+        RAM         = $(try { $os = Get-CimInstance Win32_OperatingSystem -ErrorAction Stop; [math]::Round((1 - ($os.FreePhysicalMemory / $os.TotalVisibleMemorySize)) * 100, 0) } catch { $null })
     }
 }
 
@@ -789,6 +803,73 @@ function Format-TopProcessos($Procs, [string]$Campo, [int]$Qtd = 4) {
         if ($Campo -eq 'CPU') { "$n ($($p.CPU)%)" } else { "$n ($($p.RAMMB) MB)" }
     }
     return ($txt -join ', ')
+}
+
+# svchost separado por servico: mostra QUAL servico do Windows consome
+function Get-ConsumoServicos($PorPid) {
+    $svchost = @($PorPid | Where-Object { $_.Nome -eq 'svchost' })
+    if ($svchost.Count -eq 0) { return }
+    $servicos = @(Get-CimInstance -ClassName Win32_Service -ErrorAction SilentlyContinue | Where-Object { $_.ProcessId -gt 0 })
+    $porPidSvc = @{}
+    foreach ($sv in $servicos) {
+        $k = [int]$sv.ProcessId
+        if (-not $porPidSvc.ContainsKey($k)) { $porPidSvc[$k] = New-Object System.Collections.Generic.List[string] }
+        $porPidSvc[$k].Add([string]$sv.Name)
+    }
+    $saida = foreach ($p in $svchost) {
+        if (-not $porPidSvc.ContainsKey([int]$p.Id)) { continue }
+        [pscustomobject]@{
+            Servicos = (@($porPidSvc[[int]$p.Id] | Sort-Object) -join ', ')
+            CPU      = [math]::Round([double]$p.CPU, 1)
+            RAMMB    = [math]::Round([double]$p.RAM / 1MB, 0)
+        }
+    }
+    return @($saida | Sort-Object CPU, RAMMB -Descending)
+}
+
+# Soma o consumo dos agentes de suporte da lista $AgentesSuporte
+function Get-ConsumoAgentes($PorPid) {
+    $partes = New-Object System.Collections.Generic.List[string]
+    $cpu = 0.0; $ram = 0.0
+    foreach ($a in $AgentesSuporte) {
+        $procs = @($PorPid | Where-Object {
+            $proc = $_
+            ($a.Processos | Where-Object { $proc.Nome -eq $_ }) -or ($a.Caminho -and $proc.Caminho -and $proc.Caminho -like $a.Caminho)
+        })
+        if ($procs.Count -eq 0) { continue }
+        $c = [math]::Round((($procs | Measure-Object CPU -Sum).Sum), 1)
+        $r = [math]::Round((($procs | Measure-Object RAM -Sum).Sum) / 1MB, 0)
+        $cpu += $c; $ram += $r
+        $partes.Add("$($a.Nome) ($c%, $r MB)")
+    }
+    [pscustomobject]@{ CPU = [math]::Round($cpu, 1); RAMMB = [math]::Round($ram, 0); Nomes = ($partes -join ', ') }
+}
+
+function Add-ResultadosRepouso($Medicao) {
+    $svc = @(Get-ConsumoServicos $Medicao.PorPid | Select-Object -First 4)
+    if ($svc.Count) {
+        $txt = ($svc | ForEach-Object { "$($_.Servicos) ($($_.CPU)%, $($_.RAMMB) MB)" }) -join '; '
+        Add-Resultado 'Desempenho' 'Servicos que mais consomem' 'Info' $txt
+    }
+    $ag = Get-ConsumoAgentes $Medicao.PorPid
+    if ($ag.Nomes) {
+        Add-Resultado 'Desempenho' 'Agentes de suporte' 'Info' ("CPU $($ag.CPU)% e $($ag.RAMMB) MB no total: $($ag.Nomes). Nao sao desligados pelo WinSecCheck; agente repetido (ex.: dois acessos remotos) pode ser removido pela Lions.")
+    }
+}
+
+function Save-MedicaoRepouso($Medicao) {
+    $arq = Join-Path $PastaSaida 'medicao-repouso.json'
+    $obj = [pscustomobject]@{ Data = (Get-Date -Format 's'); CPU = $Medicao.CPU; RAM = $Medicao.RAM }
+    ConvertTo-Json -InputObject $obj | Set-Content -LiteralPath $arq -Encoding UTF8
+    Set-DonoAdministradores $arq
+}
+
+function Get-ComparacaoRepouso($Medicao) {
+    $arq = Join-Path $PastaSaida 'medicao-repouso.json'
+    if (-not (Test-Path -LiteralPath $arq)) { return $null }
+    try { $a = Get-Content -Raw -LiteralPath $arq | ConvertFrom-Json } catch { return $null }
+    $quando = try { ([datetime]$a.Data).ToString('dd/MM/yyyy HH:mm') } catch { '?' }
+    return "Antes da otimizacao ($quando): CPU $($a.CPU)% -> $($Medicao.CPU)% | RAM $($a.RAM)% -> $($Medicao.RAM)%"
 }
 
 function Test-InicializacaoAtiva([string]$Chave, [string]$Nome) {
@@ -944,10 +1025,15 @@ function Test-Desempenho {
     }
 
     # ---- Medicao em tempo real ----
-    $seg = if ($Rapido) { 5 } else { $Config.SegundosMedicao }
+    $seg = if ($Rapido) { 5 } elseif ($script:SegundosMedicaoForcado) { $script:SegundosMedicaoForcado } else { $Config.SegundosMedicao }
     Write-Host "  Medindo CPU, memoria e disco por $seg segundos (evite usar o computador)..." -ForegroundColor DarkGray
     $m = Get-MedicaoDesempenho -Segundos $seg
     $script:Medicao = $m
+    Add-ResultadosRepouso $m
+    if (-not $Rapido -and -not $script:SegundosMedicaoForcado) {
+        $cmp = Get-ComparacaoRepouso $m
+        if ($cmp) { Add-Resultado 'Desempenho' 'Antes x agora (repouso)' 'Info' $cmp }
+    }
 
     if ($null -ne $m.CPU) {
         $topCpu = Format-TopProcessos $m.Processos 'CPU'
@@ -1299,7 +1385,8 @@ function Invoke-OtimizacaoDesempenho {
     New-PontoRestauracao
     Invoke-Correcoes -Escopo Desempenho
     Write-Host "`nReavaliando desempenho..." -ForegroundColor Cyan
-    Invoke-Auditoria -SoDesempenho
+    $script:SegundosMedicaoForcado = 10
+    try { Invoke-Auditoria -SoDesempenho } finally { $script:SegundosMedicaoForcado = $null }
     Write-Host ("Nota de desempenho: {0} -> {1}/100. Reinicie o computador para aplicar inicializacao, efeitos visuais e paginacao." -f $antes, (Get-Nota -Desempenho)) -ForegroundColor Green
     return (Export-Relatorio)
 }
