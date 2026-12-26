@@ -234,24 +234,25 @@ Describe 'Ajustes 2.1.1' {
             $script:Desfazer.Clear()
             Get-ChildItem $Saida -Filter 'desf*_*.json' -ErrorAction SilentlyContinue | Remove-Item -Force
         }
-        AfterEach {
-            Remove-Item $script:Chave -Recurse -Force -ErrorAction SilentlyContinue
-            $script:Carimbo = (Get-Date -Format 'yyyyMMdd_HHmmss')
-        }
+        AfterEach { Remove-Item $script:Chave -Recurse -Force -ErrorAction SilentlyContinue }
 
         It 'duas otimizacoes seguidas: Desfazer volta ao valor ORIGINAL e desfaz os dois registros' {
             $Forcar = $true
-            $script:Carimbo = '20260101_000001'
+            # Cada execucao real tem seu proprio carimbo; aqui o nome de cada registro e fixado depois de salvo
+            function Save-Como([string]$Nome) {
+                Save-Desfazer
+                Get-ChildItem $Saida -Filter 'desfazer_*.json' | Where-Object { $_.Name -notmatch '^desfazer_20260101_' } |
+                    Rename-Item -NewName $Nome
+                $script:Desfazer.Clear()
+            }
             Set-RegValorComBackup $script:Chave 'Existente' 7
             Set-RegValorComBackup $script:Chave 'Novo' 1
-            Save-Desfazer
-            $script:Desfazer.Clear()
+            Save-Como 'desfazer_20260101_000001.json'
             # segunda execucao (ex.: o Tactical repetiu o comando): o "original" gravado ja e o otimizado
-            $script:Carimbo = '20260101_000002'
             Set-RegValorComBackup $script:Chave 'Existente' 7
             Set-RegValorComBackup $script:Chave 'Novo' 1
-            Save-Desfazer
-            $script:Desfazer.Clear()
+            Save-Como 'desfazer_20260101_000002.json'
+            @(Get-ChildItem $Saida -Filter 'desfazer_*.json').Count | Should -Be 2
 
             Undo-Otimizacoes
 
