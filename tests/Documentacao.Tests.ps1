@@ -34,6 +34,18 @@ Describe 'Contexto do projeto' {
         param($Arg)
         Get-Content -Raw (Join-Path $Raiz 'docs\tactical.md') | Should -Match ([regex]::Escape($Arg))
     }
+    It 'runbook do Tactical tem os scripts prontos: <Padrao>' -TestCases @(
+        @{ Padrao = 'WinSecCheck - Diagnostico' }, @{ Padrao = 'WinSecCheck - Otimizar' }, @{ Padrao = 'WinSecCheck - Desfazer' },
+        @{ Padrao = '-Modo Otimizar -Forcar' }, @{ Padrao = 'n.{1,3}o voltam com o Desfazer' }
+    ) {
+        param($Padrao)
+        Get-Content -Raw (Join-Path $Raiz 'docs\tactical.md') | Should -Match $Padrao
+    }
+
+    It 'a regra 4 registra a unica excecao (apps no Otimizar)' {
+        Get-Content -Raw (Join-Path $Raiz 'CLAUDE.md') | Should -Match 'Otimizar'
+    }
+
     It 'runbook do Tactical explica o firewall: <Arg>' -TestCases @(
         @{ Arg = '-Modo Firewall' }, @{ Arg = 'FirewallAtivar' }, @{ Arg = 'FirewallConfirmar' },
         @{ Arg = 'WinSecCheck-VoltaFirewall' }, @{ Arg = '-MinutosVolta' }, @{ Arg = 'pfirewall.log' }

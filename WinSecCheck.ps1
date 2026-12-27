@@ -59,7 +59,7 @@
 #Requires -Version 5.1
 [CmdletBinding()]
 param(
-    [ValidateSet('Menu', 'Auditoria', 'Corrigir', 'Completo', 'Desempenho', 'Desfazer', 'Firewall', 'FirewallAtivar', 'FirewallConfirmar')]
+    [ValidateSet('Menu', 'Auditoria', 'Corrigir', 'Completo', 'Desempenho', 'Otimizar', 'Desfazer', 'Firewall', 'FirewallAtivar', 'FirewallConfirmar')]
     [string]$Modo = 'Menu',
     [switch]$Forcar,
     [ValidateRange(1, 30)][int]$AmostrasFirewall = 6,
@@ -73,7 +73,7 @@ param(
     [string]$PastaSaida = "$env:ProgramData\WinSecCheck"
 )
 
-$Versao = '2.1.1'
+$Versao = '2.2.0'
 
 # Codigos de saida (para Tactical RMM / tarefa agendada):
 #   0 = concluido   1 = erro   2 = modo interativo sem usuario (use -Modo ... -Forcar)
@@ -107,8 +107,18 @@ $Config = @{
     TempMaxHDD                = 55     # graus Celsius (disco mecanico)
     CargaCPUVarredura         = 30     # % maxima de CPU nas varreduras agendadas do Defender
     LimiteDescartaveisGB      = 1      # alerta acima disso em temporarios/caches
-    SegundosMedicao           = 10
+    SegundosMedicao           = 180    # medicao em repouso (5 s com -Rapido)
 }
+
+# Agentes de suporte: aparecem a parte na medicao. NUNCA sao desligados pelo WinSecCheck.
+$AgentesSuporte = @(
+    @{ Nome = 'Tactical (tacticalrmm)'; Processos = @('tacticalrmm') }
+    @{ Nome = 'MeshAgent';              Processos = @('MeshAgent') }
+    @{ Nome = 'Wazuh';                  Processos = @('wazuh-agent', 'ossec-agent') }
+    @{ Nome = 'GLPI-Agent';             Processos = @('glpi-agent'); Caminho = '*\GLPI-Agent\*' }
+    @{ Nome = 'AnyDesk';                Processos = @('AnyDesk') }
+    @{ Nome = 'DWService';              Processos = @('dwagsvc', 'dwagent', 'DWAgentMon') }
+)
 
 # Programas de inicializacao que NUNCA sao desativados (seguranca, drivers, acesso remoto oficial)
 $InicializacaoEssencial = @(
@@ -139,7 +149,7 @@ $GuidEquilibrado    = '381b4222-f694-41f0-9685-ff5bb260df2e'
 $GuidAltoDesempenho = '8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c'
 
 # Correcoes que pertencem ao escopo de desempenho
-$IdsDesempenho = @('PlanoEnergia', 'EfeitosVisuais', 'Inicializacao', 'OtimizarDisco', 'DefenderCPU', 'Pagefile', 'LimpezaTemp', 'PoliticasMemoria')
+$IdsDesempenho = @('PlanoEnergia', 'EfeitosVisuais', 'Inicializacao', 'OtimizarDisco', 'DefenderCPU', 'Pagefile', 'LimpezaTemp', 'PoliticasMemoria', 'ServicosFundo')
 
 # Apps da Store considerados indesejados (aceita curingas)
 $BloatwareAppx = @(
@@ -155,7 +165,8 @@ $BloatwareAppx = @(
     'MicrosoftTeams', 'Clipchamp.Clipchamp', 'MicrosoftCorporationII.MicrosoftFamily',
     'king.com.*', '*CandyCrush*', 'SpotifyAB.SpotifyMusic', 'Disney.*', 'Facebook.*',
     '*TikTok*', '*Instagram*', 'AmazonVideo.PrimeVideo', '*Netflix*', '*Twitter*',
-    'BytedancePte.Ltd.TikTok', '*McAfee*', '*Duolingo*', '*HiddenCity*', '*MarchofEmpires*'
+    'BytedancePte.Ltd.TikTok', '*McAfee*', '*Duolingo*', '*HiddenCity*', '*MarchofEmpires*',
+    'Microsoft.Copilot'
 )
 
 # Apps que NUNCA devem ser removidos (protecao contra erro na lista acima)
@@ -180,6 +191,24 @@ $PoliticasMemoria = @(
     @{ Caminho = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\CloudContent'; Nome = 'DisableConsumerAccountStateContent'; Valor = 1; Desc = 'Sem conteudo promocional da conta' }
     @{ Caminho = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\Explorer'; Nome = 'DisableSearchBoxSuggestions'; Valor = 1; Desc = 'Busca do Iniciar sem resultados da web' }
     @{ Caminho = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\GameDVR'; Nome = 'AllowGameDVR'; Valor = 0; Desc = 'Gravacao em segundo plano do Game Bar desligada' }
+    @{ Caminho = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\DataCollection'; Nome = 'AllowTelemetry'; Valor = 1; Desc = 'Telemetria no minimo permitido' }
+    # 0 = HTTP sem compartilhar com outros PCs. NUNCA 100 (a Microsoft avisa que causa falhas de download)
+    @{ Caminho = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\DeliveryOptimization'; Nome = 'DODownloadMode'; Valor = 0; Desc = 'Atualizacoes sem envio para outros PCs (Windows Update continua normal)' }
+)
+
+# Servicos de fundo desativados pela otimizacao (com Desfazer). NUNCA: Defender, Windows Update,
+# firewall, BFE, indexacao (busca do Outlook) nem agentes de suporte.
+$ServicosFundo = @(
+    @{ Nome = 'DiagTrack' }               # telemetria (Experiencias do Usuario Conectado)
+    @{ Nome = 'SysMain'; SoHDD = $true }  # so atrapalha em disco mecanico
+)
+
+# Tarefas de telemetria desativadas (se existirem). A 'Microsoft Compatibility Appraiser' fica de
+# fora: o Windows Update usa os dados dela para liberar atualizacoes de versao.
+$TarefasFundo = @(
+    @{ Caminho = '\Microsoft\Windows\Application Experience\'; Nome = 'ProgramDataUpdater' }
+    @{ Caminho = '\Microsoft\Windows\Customer Experience Improvement Program\'; Nome = 'Consolidator' }
+    @{ Caminho = '\Microsoft\Windows\Customer Experience Improvement Program\'; Nome = 'UsbCeip' }
 )
 
 # Programas Win32 que merecem revisao manual (nao sao removidos automaticamente)
@@ -249,7 +278,7 @@ function Initialize-PastaSaida([string]$Caminho) {
     $nossa = [IO.Path]::GetFullPath((Join-Path $env:ProgramData 'WinSecCheck')).TrimEnd('\')
     $dentroDaNossa = ($cheio -eq $nossa) -or $cheio.StartsWith("$nossa\", [StringComparison]::OrdinalIgnoreCase)
     if ($dentroDaNossa -or -not (Test-Path -LiteralPath $cheio)) {
-        Protect-Pasta $cheio @('desfazer_*.json', 'levantamento-firewall.json', 'firewall-ativado.json')
+        Protect-Pasta $cheio @('desfazer_*.json', 'levantamento-firewall.json', 'firewall-ativado.json', 'medicao-repouso.json')
     } else {
         New-Item -ItemType Directory -Path $cheio -Force | Out-Null
         Write-Warning "Pasta de saida '$cheio' ja existia fora de $nossa : permissoes NAO alteradas. Registros de desfazer nela nao ficam protegidos."
@@ -384,9 +413,14 @@ function Undo-Otimizacoes {
     # rodou duas vezes, o registro mais novo guarda valores ja otimizados e so o mais antigo
     # guarda o estado original. O nome (desfazer_AAAAMMDD_HHMMSS) da a ordem.
     $arqs = @(Get-ChildItem -Path $PastaSaida -Filter 'desfazer_*.json' -ErrorAction SilentlyContinue | Sort-Object Name -Descending)
-    if ($arqs.Count -eq 0) { Write-Host '  Nenhuma otimizacao registrada para desfazer.' -ForegroundColor Green; return }
+    $medicao = Join-Path $PastaSaida 'medicao-repouso.json'
+    if ($arqs.Count -eq 0) {
+        Remove-Item -LiteralPath $medicao -Force -ErrorAction SilentlyContinue
+        Write-Host '  Nenhuma otimizacao registrada para desfazer.' -ForegroundColor Green; return
+    }
     $datas = ($arqs | ForEach-Object { $_.LastWriteTime.ToString('dd/MM/yyyy HH:mm') }) -join ', '
     if (-not (Confirmar "Desfazer $($arqs.Count) execucao(oes) de otimizacao ($datas) e voltar ao estado original?")) { return }
+    Remove-Item -LiteralPath $medicao -Force -ErrorAction SilentlyContinue
 
     foreach ($arq in $arqs) {
         Write-Host "  Registro $($arq.Name):" -ForegroundColor Gray
@@ -415,6 +449,15 @@ function Undo-Otimizacoes {
                     'Defender'     { Set-MpPreference -ScanAvgCPULoadFactor ([int]$d.Valor) -ErrorAction Stop; $desc = 'Carga de CPU do Defender' }
                     'Tarefa'       { Disable-ScheduledTask -TaskPath $d.Caminho -TaskName $d.Nome -ErrorAction Stop | Out-Null; $desc = "Tarefa $($d.Nome)" }
                     'Pagefile'     { $desc = 'Arquivo de paginacao (mantido automatico: e o recomendado)' }
+                    'Servico' {
+                        if (@($ServicosFundo | ForEach-Object { $_.Nome }) -notcontains $d.Nome) { throw "servico fora da lista do WinSecCheck: $($d.Nome)" }
+                        if ($d.Valor -notin 'auto', 'delayed-auto', 'demand') { throw "modo invalido: $($d.Valor)" }
+                        $saidaSc = & sc.exe config $d.Nome start= $d.Valor 2>&1
+                        if ($LASTEXITCODE -ne 0) { throw "sc.exe: $saidaSc" }
+                        if ($d.Rodando) { Start-Service -Name $d.Nome -ErrorAction SilentlyContinue }
+                        $desc = "Servico $($d.Nome)"
+                    }
+                    'TarefaAtiva'  { Enable-ScheduledTask -TaskPath $d.Caminho -TaskName $d.Nome -ErrorAction Stop | Out-Null; $desc = "Tarefa $($d.Nome)" }
                     default        { $desc = $d.Tipo }
                 }
                 Write-Host "  [RESTAURADO] $desc" -ForegroundColor Green
@@ -762,7 +805,9 @@ function Get-MedicaoDesempenho([int]$Segundos = 10) {
         if ($t0.ContainsKey($p.Id)) {
             try { $pc = ($p.TotalProcessorTime.TotalMilliseconds - $t0[$p.Id]) / ($decorrido * $nucleos) * 100 } catch {}
         }
-        [pscustomobject]@{ Nome = $p.ProcessName; CPU = [double]$pc; RAM = [double]$p.WorkingSet64 }
+        $cam = ''
+        try { if ($p.Path) { $cam = [string]$p.Path } } catch {}
+        [pscustomobject]@{ Id = $p.Id; Nome = $p.ProcessName; CPU = [double]$pc; RAM = [double]$p.WorkingSet64; Caminho = $cam }
     }
     $procs = @($lista | Group-Object Nome | ForEach-Object {
         [pscustomobject]@{
@@ -779,6 +824,8 @@ function Get-MedicaoDesempenho([int]$Segundos = 10) {
         DiscoOcup   = if ($ocup.Count) { [math]::Round(($ocup | Measure-Object -Average).Average, 0) } else { $null }
         LatenciaMs  = $latMs
         Processos   = $procs
+        PorPid      = @($lista)
+        RAM         = $(try { $os = Get-CimInstance Win32_OperatingSystem -ErrorAction Stop; [math]::Round((1 - ($os.FreePhysicalMemory / $os.TotalVisibleMemorySize)) * 100, 0) } catch { $null })
     }
 }
 
@@ -789,6 +836,73 @@ function Format-TopProcessos($Procs, [string]$Campo, [int]$Qtd = 4) {
         if ($Campo -eq 'CPU') { "$n ($($p.CPU)%)" } else { "$n ($($p.RAMMB) MB)" }
     }
     return ($txt -join ', ')
+}
+
+# svchost separado por servico: mostra QUAL servico do Windows consome
+function Get-ConsumoServicos($PorPid) {
+    $svchost = @($PorPid | Where-Object { $_.Nome -eq 'svchost' })
+    if ($svchost.Count -eq 0) { return }
+    $servicos = @(Get-CimInstance -ClassName Win32_Service -ErrorAction SilentlyContinue | Where-Object { $_.ProcessId -gt 0 })
+    $porPidSvc = @{}
+    foreach ($sv in $servicos) {
+        $k = [int]$sv.ProcessId
+        if (-not $porPidSvc.ContainsKey($k)) { $porPidSvc[$k] = New-Object System.Collections.Generic.List[string] }
+        $porPidSvc[$k].Add([string]$sv.Name)
+    }
+    $saida = foreach ($p in $svchost) {
+        if (-not $porPidSvc.ContainsKey([int]$p.Id)) { continue }
+        [pscustomobject]@{
+            Servicos = (@($porPidSvc[[int]$p.Id] | Sort-Object) -join ', ')
+            CPU      = [math]::Round([double]$p.CPU, 1)
+            RAMMB    = [math]::Round([double]$p.RAM / 1MB, 0)
+        }
+    }
+    return @($saida | Sort-Object CPU, RAMMB -Descending)
+}
+
+# Soma o consumo dos agentes de suporte da lista $AgentesSuporte
+function Get-ConsumoAgentes($PorPid) {
+    $partes = New-Object System.Collections.Generic.List[string]
+    $cpu = 0.0; $ram = 0.0
+    foreach ($a in $AgentesSuporte) {
+        $procs = @($PorPid | Where-Object {
+            $proc = $_
+            ($a.Processos | Where-Object { $proc.Nome -eq $_ }) -or ($a.Caminho -and $proc.Caminho -and $proc.Caminho -like $a.Caminho)
+        })
+        if ($procs.Count -eq 0) { continue }
+        $c = [math]::Round((($procs | Measure-Object CPU -Sum).Sum), 1)
+        $r = [math]::Round((($procs | Measure-Object RAM -Sum).Sum) / 1MB, 0)
+        $cpu += $c; $ram += $r
+        $partes.Add("$($a.Nome) ($c%, $r MB)")
+    }
+    [pscustomobject]@{ CPU = [math]::Round($cpu, 1); RAMMB = [math]::Round($ram, 0); Nomes = ($partes -join ', ') }
+}
+
+function Add-ResultadosRepouso($Medicao) {
+    $svc = @(Get-ConsumoServicos $Medicao.PorPid | Select-Object -First 4)
+    if ($svc.Count) {
+        $txt = ($svc | ForEach-Object { "$($_.Servicos) ($($_.CPU)%, $($_.RAMMB) MB)" }) -join '; '
+        Add-Resultado 'Desempenho' 'Servicos que mais consomem' 'Info' $txt
+    }
+    $ag = Get-ConsumoAgentes $Medicao.PorPid
+    if ($ag.Nomes) {
+        Add-Resultado 'Desempenho' 'Agentes de suporte' 'Info' ("CPU $($ag.CPU)% e $($ag.RAMMB) MB no total: $($ag.Nomes). Nao sao desligados pelo WinSecCheck; agente repetido (ex.: dois acessos remotos) pode ser removido pela Lions.")
+    }
+}
+
+function Save-MedicaoRepouso($Medicao) {
+    $arq = Join-Path $PastaSaida 'medicao-repouso.json'
+    $obj = [pscustomobject]@{ Data = (Get-Date -Format 's'); CPU = $Medicao.CPU; RAM = $Medicao.RAM }
+    ConvertTo-Json -InputObject $obj | Set-Content -LiteralPath $arq -Encoding UTF8
+    Set-DonoAdministradores $arq
+}
+
+function Get-ComparacaoRepouso($Medicao) {
+    $arq = Join-Path $PastaSaida 'medicao-repouso.json'
+    if (-not (Test-Path -LiteralPath $arq)) { return $null }
+    try { $a = Get-Content -Raw -LiteralPath $arq | ConvertFrom-Json } catch { return $null }
+    $quando = try { ([datetime]$a.Data).ToString('dd/MM/yyyy HH:mm') } catch { '?' }
+    return "Antes da otimizacao ($quando): CPU $($a.CPU)% -> $($Medicao.CPU)% | RAM $($a.RAM)% -> $($Medicao.RAM)%"
 }
 
 function Test-InicializacaoAtiva([string]$Chave, [string]$Nome) {
@@ -944,10 +1058,15 @@ function Test-Desempenho {
     }
 
     # ---- Medicao em tempo real ----
-    $seg = if ($Rapido) { 5 } else { $Config.SegundosMedicao }
+    $seg = if ($Rapido) { 5 } elseif ($script:SegundosMedicaoForcado) { $script:SegundosMedicaoForcado } else { $Config.SegundosMedicao }
     Write-Host "  Medindo CPU, memoria e disco por $seg segundos (evite usar o computador)..." -ForegroundColor DarkGray
     $m = Get-MedicaoDesempenho -Segundos $seg
     $script:Medicao = $m
+    Add-ResultadosRepouso $m
+    if (-not $Rapido -and -not $script:SegundosMedicaoForcado) {
+        $cmp = Get-ComparacaoRepouso $m
+        if ($cmp) { Add-Resultado 'Desempenho' 'Antes x agora (repouso)' 'Info' $cmp }
+    }
 
     if ($null -ne $m.CPU) {
         $topCpu = Format-TopProcessos $m.Processos 'CPU'
@@ -1116,6 +1235,7 @@ function Test-Desempenho {
     } else {
         Add-Resultado 'Desempenho' 'Processos em segundo plano' 'OK' 'Edge, Widgets e Recall sem processos desnecessarios'
     }
+    Add-ResultadoServicosFundo
 
     # ---- Arquivos descartaveis ----
     Write-Host '  Calculando espaco ocupado por temporarios e caches...' -ForegroundColor DarkGray
@@ -1159,6 +1279,55 @@ function Set-EfeitosVisuaisDesempenho {
         Set-RegValorComBackup "$r\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize" 'EnableTransparency' 0
         Set-RegValorComBackup "$r\Software\Microsoft\Windows\DWM" 'EnableAeroPeek' 0
         Add-Acao 'Efeitos visuais' "Ajustados para desempenho (usuario $($u.Nome); vale no proximo logon)"
+    }
+}
+
+function Get-ServicosFundoAlvo([string]$TipoDisco) {
+    return @($ServicosFundo | Where-Object { -not $_.SoHDD -or $TipoDisco -eq 'HDD' } | ForEach-Object { $_.Nome })
+}
+
+function Get-ServicosFundoPendentes {
+    $pend = New-Object System.Collections.Generic.List[string]
+    foreach ($n in (Get-ServicosFundoAlvo (Get-TipoMidia $env:SystemDrive))) {
+        $sv = Get-CimInstance -ClassName Win32_Service -Filter "Name='$n'" -ErrorAction SilentlyContinue
+        if ($sv -and $sv.StartMode -in 'Auto', 'Manual') { $pend.Add("servico $n ativo") }
+    }
+    foreach ($t in $TarefasFundo) {
+        $tk = Get-ScheduledTask -TaskPath $t.Caminho -TaskName $t.Nome -ErrorAction SilentlyContinue
+        if ($tk -and "$($tk.State)" -ne 'Disabled') { $pend.Add("tarefa $($t.Nome) ativa") }
+    }
+    return $pend.ToArray()
+}
+
+function Add-ResultadoServicosFundo {
+    $pend = @(Get-ServicosFundoPendentes)
+    if ($pend.Count) {
+        Add-Resultado 'Desempenho' 'Telemetria e servicos de fundo' 'Alerta' ("$($pend.Count) ajuste(s) pendente(s): " + ($pend -join '; ')) 'ServicosFundo'
+    } else {
+        Add-Resultado 'Desempenho' 'Telemetria e servicos de fundo' 'OK' 'Telemetria e servicos de fundo ajustados'
+    }
+}
+
+# Unico lugar do script que desativa servico: so os da lista $ServicosFundo, com registro para o Desfazer
+function Set-ServicosFundo {
+    foreach ($n in (Get-ServicosFundoAlvo (Get-TipoMidia $env:SystemDrive))) {
+        $sv = Get-CimInstance -ClassName Win32_Service -Filter "Name='$n'" -ErrorAction SilentlyContinue
+        if (-not $sv -or $sv.StartMode -notin 'Auto', 'Manual') { continue }
+        $modo = if ($sv.StartMode -eq 'Manual') { 'demand' }
+                elseif ((Get-RegValor "HKLM:\SYSTEM\CurrentControlSet\Services\$n" 'DelayedAutostart') -eq 1) { 'delayed-auto' }
+                else { 'auto' }
+        $saida = & sc.exe config $n start= disabled 2>&1
+        if ($LASTEXITCODE -ne 0) { throw "sc.exe config $n falhou: $saida" }
+        $script:Desfazer.Add([pscustomobject]@{ Tipo = 'Servico'; Nome = $n; Valor = $modo; Rodando = ($sv.State -eq 'Running') })
+        if ($sv.State -eq 'Running') { Stop-Service -Name $n -Force -ErrorAction SilentlyContinue }
+        Add-Acao "Servico $n" 'Desativado'
+    }
+    foreach ($t in $TarefasFundo) {
+        $tk = Get-ScheduledTask -TaskPath $t.Caminho -TaskName $t.Nome -ErrorAction SilentlyContinue
+        if (-not $tk -or "$($tk.State)" -eq 'Disabled') { continue }
+        Disable-ScheduledTask -TaskPath $t.Caminho -TaskName $t.Nome -ErrorAction Stop | Out-Null
+        $script:Desfazer.Add([pscustomobject]@{ Tipo = 'TarefaAtiva'; Caminho = $t.Caminho; Nome = $t.Nome })
+        Add-Acao "Tarefa $($t.Nome)" 'Desativada'
     }
 }
 
@@ -1299,7 +1468,8 @@ function Invoke-OtimizacaoDesempenho {
     New-PontoRestauracao
     Invoke-Correcoes -Escopo Desempenho
     Write-Host "`nReavaliando desempenho..." -ForegroundColor Cyan
-    Invoke-Auditoria -SoDesempenho
+    $script:SegundosMedicaoForcado = 10
+    try { Invoke-Auditoria -SoDesempenho } finally { $script:SegundosMedicaoForcado = $null }
     Write-Host ("Nota de desempenho: {0} -> {1}/100. Reinicie o computador para aplicar inicializacao, efeitos visuais e paginacao." -f $antes, (Get-Nota -Desempenho)) -ForegroundColor Green
     return (Export-Relatorio)
 }
@@ -1307,6 +1477,30 @@ function Invoke-OtimizacaoDesempenho {
 # =====================================================================
 #  CORRECOES
 # =====================================================================
+# Um clique no Tactical: mede em repouso, aplica todos os ajustes de desempenho (com Desfazer),
+# remove os apps indesejados da Store (SEM Desfazer: excecao aprovada pela Lions) e limpa temporarios.
+function Invoke-Otimizar {
+    Write-Host 'Otimizacao completa: mede o consumo em repouso, aplica os ajustes (com Desfazer), remove apps indesejados da Store e limpa temporarios.' -ForegroundColor Cyan
+    Invoke-Auditoria -SoDesempenho
+    $antes = Get-Nota -Desempenho
+    if (-not (Confirmar 'Aplicar a otimizacao completa? (ajustes com Desfazer; apps removidos so voltam reinstalando pela Store)')) {
+        Add-Acao 'Otimizar' 'Nao confirmado (sem -Forcar): nada foi alterado'
+        return (Export-Relatorio)
+    }
+    if ($script:Medicao -and -not (Test-Path -LiteralPath (Join-Path $PastaSaida 'medicao-repouso.json'))) { Save-MedicaoRepouso $script:Medicao }
+    New-PontoRestauracao
+    Invoke-Correcoes -Escopo Desempenho
+    Remove-Bloatware
+    if (-not $script:LimpezaFeita) { Clear-ArquivosTemporarios }
+    Write-Host "`nReavaliando..." -ForegroundColor Cyan
+    $script:SegundosMedicaoForcado = 10
+    try { Invoke-Auditoria -SoDesempenho } finally { $script:SegundosMedicaoForcado = $null }
+    Write-Host ("Nota de desempenho: {0} -> {1}/100." -f $antes, (Get-Nota -Desempenho)) -ForegroundColor Green
+    Write-Host 'Reinicie o computador. Depois de um dia de uso, rode o Diagnostico para ver o consumo em repouso antes x agora.' -ForegroundColor Green
+    Write-Host 'Para voltar os ajustes: Desfazer (os apps removidos so voltam pela Microsoft Store).' -ForegroundColor Green
+    return (Export-Relatorio)
+}
+
 function New-PontoRestauracao {
     if ($SemPontoRestauracao) { return }
     Write-Etapa 'Ponto de restauracao'
@@ -1846,6 +2040,7 @@ function Invoke-Correcao([string]$Id) {
         '^DefenderCPU$'    { Set-DefenderCargaCPU; break }
         '^Pagefile$'       { Set-PagefileAutomatico; break }
         '^PoliticasMemoria$' { Set-PoliticasMemoria; break }
+        '^ServicosFundo$'    { Set-ServicosFundo; break }
         '^Servico:(.+)$' {
             $n = $Matches[1]
             Set-Service -Name $n -StartupType Automatic -ErrorAction SilentlyContinue
@@ -2092,6 +2287,7 @@ try {
             Invoke-Auditoria; [void](Export-Relatorio)
         }
         'Desempenho' { [void](Invoke-OtimizacaoDesempenho) }
+        'Otimizar'   { [void](Invoke-Otimizar) }
         'Desfazer'   { Undo-FirewallAtivacao; Undo-Otimizacoes }
         'FirewallAtivar'    { $script:CodigoSaida = Invoke-FirewallAtivar; [void](Export-Relatorio) }
         'FirewallConfirmar' { $script:CodigoSaida = Invoke-FirewallConfirmar; [void](Export-Relatorio) }
