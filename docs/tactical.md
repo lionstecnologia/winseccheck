@@ -10,6 +10,8 @@ O Tactical executa o **carregador** (`WinSecCheck-Tactical.ps1`). Ele baixa o Wi
 3. Só recadastre quando a Lions trocar o carregador (ex.: novo certificado).
 
 ### Scripts prontos (o técnico não digita nada)
+**Use "Save results to Agent Notes" e feche a janela.** O Diagnóstico leva de 6 a 8 min e o Otimizar até 20 min; a janela "Wait for Output" do Tactical desiste de esperar e fica girando, mas o resultado chega em History > Output e em Notes.
+
 Cadastre o mesmo `WinSecCheck-Tactical.ps1` mais duas vezes, mudando só o nome e os argumentos salvos. Depois é só botão direito > Run Script > escolher > Run.
 
 | Nome no Tactical | Script Arguments (salvos no cadastro) | Default Timeout | O que faz |
@@ -62,7 +64,7 @@ Sem `-Forcar`, como SYSTEM, nada que exija confirmação é alterado.
 - Geral: a Lions marca a release ruim como pre-release de novo; o canal estável volta à anterior.
 
 ## Códigos de saída
-`0` concluído · `1` erro, ou carregador recusou/não obteve o script (nada executado) · `2` menu pedido sem usuário.
+`0` concluído · `1` erro, ou carregador recusou/não obteve o script (nada executado) · `2` menu pedido sem usuário · `3` já havia outra execução do WinSecCheck em andamento na máquina (esta terminou sem alterar nada; veja a outra no History).
 Mensagens e causas: skill `winseccheck-diagnostico`.
 
 ## Ligar o firewall das estações sem quebrar nada

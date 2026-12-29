@@ -73,7 +73,7 @@ param(
     [string]$PastaSaida = "$env:ProgramData\WinSecCheck"
 )
 
-$Versao = '2.2.0'
+$Versao = '2.2.1'
 
 # Codigos de saida (para Tactical RMM / tarefa agendada):
 #   0 = concluido   1 = erro   2 = modo interativo sem usuario (use -Modo ... -Forcar)
@@ -475,12 +475,38 @@ function Undo-Otimizacoes {
 # =====================================================================
 #  VERIFICACOES
 # =====================================================================
+# Fim do suporte do Windows 10 por edicao (datas oficiais da Microsoft, ciclo fixo das LTSC/LTSB).
+# Windows 11 nao e avaliado aqui.
+function Get-FimSuporteWindows([string]$Caption, [int]$Build, [string]$Edicao) {
+    if ($Caption -notmatch 'Windows 10') { return $null }
+    $ltsc = $Edicao -in 'EnterpriseS', 'IoTEnterpriseS', 'EnterpriseSN', 'IoTEnterpriseSK'
+    if ($ltsc) {
+        switch ($Build) {
+            19044 { if ($Edicao -like 'IoT*') { return [datetime]'2032-01-13' } else { return [datetime]'2027-01-12' } }
+            17763 { return [datetime]'2029-01-09' }
+            14393 { return [datetime]'2026-10-13' }
+        }
+    }
+    return [datetime]'2025-10-14'
+}
+
+function Get-AvaliacaoSuporte([datetime]$Fim, [datetime]$Hoje = (Get-Date)) {
+    $dias = [int][math]::Floor(($Fim.Date - $Hoje.Date).TotalDays)
+    $data = $Fim.ToString('dd/MM/yyyy')
+    if ($dias -lt 0) { return [pscustomobject]@{ Status = 'Alerta'; Texto = "Windows 10 encerrou o suporte em $data. Migre para Windows 11 ou use ESU." } }
+    if ($dias -le 180) { return [pscustomobject]@{ Status = 'Alerta'; Texto = "Suporte desta edicao termina em $data (faltam $dias dias). Planeje a migracao." } }
+    return [pscustomobject]@{ Status = 'OK'; Texto = "Edicao de ciclo longo (LTSC): suporte ate $data" }
+}
+
 function Test-SistemaOperacional {
     Write-Etapa 'Sistema operacional'
     $os = Get-CimInstance Win32_OperatingSystem
     Add-Resultado 'Sistema' 'Versao' 'Info' "$($os.Caption) build $($os.BuildNumber)"
-    if ($os.Caption -match 'Windows 10') {
-        Add-Resultado 'Sistema' 'Suporte' 'Alerta' 'Windows 10 encerrou o suporte em 14/10/2025. Migre para Windows 11 ou use ESU.'
+    $edicao = Get-RegValor 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion' 'EditionID'
+    $fim = Get-FimSuporteWindows $os.Caption ([int]$os.BuildNumber) $edicao
+    if ($fim) {
+        $av = Get-AvaliacaoSuporte $fim
+        Add-Resultado 'Sistema' 'Suporte' $av.Status $av.Texto
     }
     $uptime = (Get-Date) - $os.LastBootUpTime
     if ($uptime.TotalDays -gt $Config.DiasMaxUptime) {
@@ -2263,6 +2289,20 @@ function Show-Menu {
 # Testes (Pester): com WINSECCHECK_TESTE=1 o script so define funcoes e configuracao.
 if ($env:WINSECCHECK_TESTE -eq '1') { return }
 
+# Uma execucao por vez: o Tactical ja repetiu comandos, e duas execucoes juntas misturam medicoes
+# e registros de Desfazer. A segunda termina na hora, sem alterar nada (codigo 3).
+$script:Trava = $null
+$temTrava = $false
+try {
+    $script:Trava = New-Object System.Threading.Mutex($false, 'Global\WinSecCheck')
+    try { $temTrava = $script:Trava.WaitOne(0) } catch [System.Threading.AbandonedMutexException] { $temTrava = $true }
+} catch { $temTrava = $true }   # sem permissao para a trava global: segue como antes
+if (-not $temTrava) {
+    Write-Host "WinSecCheck $Versao | modo: $Modo | $env:COMPUTERNAME" -ForegroundColor Cyan
+    Write-Host 'Ja existe uma execucao do WinSecCheck em andamento nesta maquina. Esta foi encerrada sem alterar nada; veja o resultado da outra no History do Tactical.' -ForegroundColor Yellow
+    exit 3
+}
+
 Start-Transcript -Path $ArquivoLog -Append | Out-Null
 try {
     Write-Host "WinSecCheck $Versao | modo: $Modo | $env:COMPUTERNAME" -ForegroundColor Cyan
@@ -2299,5 +2339,6 @@ try {
     $script:CodigoSaida = 1
 } finally {
     Stop-Transcript | Out-Null
+    if ($temTrava -and $script:Trava) { try { $script:Trava.ReleaseMutex() } catch {} }
 }
 exit $script:CodigoSaida
