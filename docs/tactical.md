@@ -9,18 +9,20 @@ O Tactical executa o **carregador** (`WinSecCheck-Tactical.ps1`). Ele baixa o Wi
    - Default Timeout: 1800 · Script Arguments: `-Modo Auditoria`
 3. Só recadastre quando a Lions trocar o carregador (ex.: novo certificado).
 
-### Scripts prontos (o técnico não digita nada)
+### Script único `WinSecCheck` (o padrão só lê)
 **Use "Save results to Agent Notes" e feche a janela.** O Diagnóstico leva de 6 a 8 min e o Otimizar até 20 min; a janela "Wait for Output" do Tactical desiste de esperar e fica girando, mas o resultado chega em History > Output e em Notes.
 
-Cadastre o mesmo `WinSecCheck-Tactical.ps1` mais duas vezes, mudando só o nome e os argumentos salvos. Depois é só botão direito > Run Script > escolher > Run.
+Um único cadastro do `WinSecCheck-Tactical.ps1`, com nome `WinSecCheck`, Default Args `-Modo Auditoria` e Default Timeout 3600. O padrão é o Diagnóstico, que só lê: um clique por engano não muda nada. Em Run Script, troque só o modo:
 
-| Nome no Tactical | Script Arguments (salvos no cadastro) | Default Timeout | O que faz |
-| --- | --- | --- | --- |
-| `WinSecCheck - Diagnostico` | `-Modo Auditoria` | 1800 | Auditoria completa com medição em repouso de 3 min; mostra o "antes x agora" depois de uma otimização. Não altera nada |
-| `WinSecCheck - Otimizar` | `-Modo Otimizar -Forcar` | 3600 | Mede em repouso, cria ponto de restauração, aplica todos os ajustes de desempenho (com Desfazer), remove os apps indesejados da Store e limpa temporários |
-| `WinSecCheck - Desfazer` | `-Modo Desfazer -Forcar` | 1800 | Volta todos os ajustes ao estado original |
+| Para | Argumentos na janela do Run Script |
+| --- | --- |
+| Diagnóstico | deixe `-Modo Auditoria` e clique em Run |
+| Otimizar | apague `-Modo Auditoria`, digite `-Modo Otimizar` (Enter) e `-Forcar` (Enter) |
+| Desfazer | apague `-Modo Auditoria`, digite `-Modo Desfazer` (Enter) e `-Forcar` (Enter) |
 
-- Durante o piloto de uma versão nova, os três levam `-Versao vX.Y.Z` na frente. Depois que a versão for promovida a estável, tire o `-Versao` dos três (uma vez só); daí em diante o carregador sempre busca a estável.
+- Sem `-Versao`, o carregador baixa sempre a última versão **estável**. Para pilotar uma versão nova, acrescente `-Versao vX.Y.Z` só naquela execução; depois de promovida, ela passa a ser a estável sozinha.
+- Duas execuções ao mesmo tempo: a segunda termina na hora com código `3`, sem alterar nada.
+- Se a primeira linha disser "copia local", o GitHub não respondeu e a máquina rodou a última cópia assinada que já tinha (pode ser uma versão anterior). Verifique a internet da máquina e rode de novo.
 - **Apps removidos pelo Otimizar não voltam com o Desfazer** (reinstalar pela Microsoft Store). A lista de apps protegidos (Store, Calculadora, Fotos, Bloco de Notas, Teams, Outlook, Office…) nunca é removida.
 - Rode o Otimizar fora do expediente, com o usuário avisado, e reinicie depois. No dia seguinte, rode o Diagnóstico para comparar o consumo em repouso.
 - O Otimizar nunca desliga Defender, Windows Update, firewall, indexação de pesquisa nem os agentes de suporte (Tactical, MeshCentral, Wazuh, GLPI). A linha "Agentes de suporte" mostra quanto eles consomem; remover um agente repetido é decisão da Lions.

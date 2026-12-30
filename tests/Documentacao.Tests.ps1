@@ -34,9 +34,9 @@ Describe 'Contexto do projeto' {
         param($Arg)
         Get-Content -Raw (Join-Path $Raiz 'docs\tactical.md') | Should -Match ([regex]::Escape($Arg))
     }
-    It 'runbook do Tactical tem os scripts prontos: <Padrao>' -TestCases @(
-        @{ Padrao = 'WinSecCheck - Diagnostico' }, @{ Padrao = 'WinSecCheck - Otimizar' }, @{ Padrao = 'WinSecCheck - Desfazer' },
-        @{ Padrao = '-Modo Otimizar -Forcar' }, @{ Padrao = 'n.{1,3}o voltam com o Desfazer' }
+    It 'runbook do Tactical explica o script unico: <Padrao>' -TestCases @(
+        @{ Padrao = 'Default Args `-Modo Auditoria`' }, @{ Padrao = '`-Modo Otimizar` \(Enter\) e `-Forcar`' }, @{ Padrao = '`-Modo Desfazer` \(Enter\) e `-Forcar`' },
+        @{ Padrao = 'Save results to Agent Notes' }, @{ Padrao = 'n.{1,3}o voltam com o Desfazer' }
     ) {
         param($Padrao)
         Get-Content -Raw (Join-Path $Raiz 'docs\tactical.md') | Should -Match $Padrao
