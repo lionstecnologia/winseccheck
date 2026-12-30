@@ -41,7 +41,7 @@ Describe 'Ajuste bloqueado pelo Windows nao trava os outros' {
     It 'o Desfazer so registra o que foi gravado de fato' {
         Mock Set-RegValor { throw [System.UnauthorizedAccessException]::new('negado') }
         { Set-RegValorComBackup 'HKCU:\Software\LionsTeste222' 'X' 1 } | Should -Throw
-        @($script:Desfazer).Count | Should -Be 0
+        $script:Desfazer.Count | Should -Be 0
     }
 }
 
