@@ -73,7 +73,7 @@ param(
     [string]$PastaSaida = "$env:ProgramData\WinSecCheck"
 )
 
-$Versao = '2.2.1'
+$Versao = '2.2.2'
 
 # Codigos de saida (para Tactical RMM / tarefa agendada):
 #   0 = concluido   1 = erro   2 = modo interativo sem usuario (use -Modo ... -Forcar)
@@ -166,7 +166,7 @@ $BloatwareAppx = @(
     'king.com.*', '*CandyCrush*', 'SpotifyAB.SpotifyMusic', 'Disney.*', 'Facebook.*',
     '*TikTok*', '*Instagram*', 'AmazonVideo.PrimeVideo', '*Netflix*', '*Twitter*',
     'BytedancePte.Ltd.TikTok', '*McAfee*', '*Duolingo*', '*HiddenCity*', '*MarchofEmpires*',
-    'Microsoft.Copilot'
+    'Microsoft.Copilot', 'MicrosoftWindows.Client.WebExperience'
 )
 
 # Apps que NUNCA devem ser removidos (protecao contra erro na lista acima)
@@ -186,9 +186,16 @@ $AppxProtegidos = @(
 $PoliticasMemoria = @(
     @{ Caminho = 'HKLM:\SOFTWARE\Policies\Microsoft\Edge'; Nome = 'StartupBoostEnabled'; Valor = 0; Desc = 'Edge: Startup Boost desligado (processos ficam na memoria com o Edge fechado)' }
     @{ Caminho = 'HKLM:\SOFTWARE\Policies\Microsoft\Edge'; Nome = 'BackgroundModeEnabled'; Valor = 0; Desc = 'Edge: nao continua rodando depois de fechado' }
-    @{ Caminho = 'HKLM:\SOFTWARE\Policies\Microsoft\Dsh'; Nome = 'AllowNewsAndInterests'; Valor = 0; Desc = 'Widgets/Noticias desligados' }
+    # Opcional: no Windows 11 recente o driver UCPD da Microsoft bloqueia esta gravacao (nao contornamos);
+    # o painel de Widgets e removido junto com os apps indesejados.
+    @{ Caminho = 'HKLM:\SOFTWARE\Policies\Microsoft\Dsh'; Nome = 'AllowNewsAndInterests'; Valor = 0; Desc = 'Widgets/Noticias desligados'; Opcional = $true }
     @{ Caminho = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\WindowsAI'; Nome = 'DisableAIDataAnalysis'; Valor = 1; Desc = 'Recall: captura de tela desligada' }
     @{ Caminho = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\CloudContent'; Nome = 'DisableConsumerAccountStateContent'; Valor = 1; Desc = 'Sem conteudo promocional da conta' }
+    @{ Caminho = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\CloudContent'; Nome = 'DisableWindowsConsumerFeatures'; Valor = 1; Desc = 'Sem instalacao automatica de apps promovidos' }
+    @{ Caminho = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\System'; Nome = 'EnableActivityFeed'; Valor = 0; Desc = 'Historico de atividades desligado' }
+    @{ Caminho = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\System'; Nome = 'PublishUserActivities'; Valor = 0; Desc = 'Atividades do usuario nao publicadas' }
+    @{ Caminho = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\System'; Nome = 'UploadUserActivities'; Valor = 0; Desc = 'Atividades do usuario nao enviadas' }
+    @{ Caminho = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\AdvertisingInfo'; Nome = 'DisabledByGroupPolicy'; Valor = 1; Desc = 'ID de anuncios desligado' }
     @{ Caminho = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\Explorer'; Nome = 'DisableSearchBoxSuggestions'; Valor = 1; Desc = 'Busca do Iniciar sem resultados da web' }
     @{ Caminho = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\GameDVR'; Nome = 'AllowGameDVR'; Valor = 0; Desc = 'Gravacao em segundo plano do Game Bar desligada' }
     @{ Caminho = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\DataCollection'; Nome = 'AllowTelemetry'; Valor = 1; Desc = 'Telemetria no minimo permitido' }
@@ -393,7 +400,9 @@ function Set-RegValorComBackup([string]$Caminho, [string]$Nome, $Valor, [string]
             $tipoOrig = "$($k.GetValueKind($Nome))"
         }
         if ($orig -is [byte[]]) { $orig = [Convert]::ToBase64String($orig) }
+        Set-RegValor $Caminho $Nome $Valor $Tipo   # se falhar, nada e registrado para o Desfazer
         $script:Desfazer.Add([pscustomobject]@{ Tipo = 'Registro'; Caminho = $Caminho; Nome = $Nome; Existia = $existia; Valor = $orig; TipoValor = $tipoOrig })
+        return
     }
     Set-RegValor $Caminho $Nome $Valor $Tipo
 }
@@ -937,6 +946,14 @@ function Test-InicializacaoAtiva([string]$Chave, [string]$Nome) {
     return $true
 }
 
+# Entradas que o proprio programa recria e que ja ficam desligadas por politica (nao sao alerta)
+function Test-ControladoPorPolitica([string]$Nome) {
+    if ($Nome -like 'MicrosoftEdgeAutoLaunch_*') {
+        return ((Get-RegValor 'HKLM:\SOFTWARE\Policies\Microsoft\Edge' 'StartupBoostEnabled') -eq 0)
+    }
+    return $false
+}
+
 function Get-ItensInicializacao {
     $raizHKLM = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved'
     $fontes = @(
@@ -981,7 +998,7 @@ function Get-ItensInicializacao {
         $base = [IO.Path]::GetFileNameWithoutExtension($exe)
         $alvo = "$($i.Nome) $($i.Comando)"
         $mem = if ($base -and $memPorNome.ContainsKey($base)) { [math]::Round($memPorNome[$base] / 1MB, 0) } else { $null }
-        $i | Add-Member -NotePropertyName Ativo       -NotePropertyValue (Test-InicializacaoAtiva $i.Aprovacao $i.Nome)
+        $i | Add-Member -NotePropertyName Ativo       -NotePropertyValue ((Test-InicializacaoAtiva $i.Aprovacao $i.Nome) -and -not (Test-ControladoPorPolitica $i.Nome))
         $i | Add-Member -NotePropertyName Essencial   -NotePropertyValue ([bool]($InicializacaoEssencial | Where-Object { $alvo -like $_ }))
         $i | Add-Member -NotePropertyName Dispensavel -NotePropertyValue ([bool]($InicializacaoDispensavel | Where-Object { $alvo -like $_ }))
         $i | Add-Member -NotePropertyName MemoriaMB   -NotePropertyValue $mem
@@ -1255,7 +1272,7 @@ function Test-Desempenho {
     } catch {}
 
     # ---- Processos em segundo plano controlados por politica (Edge, Widgets, Recall) ----
-    $faltando = @($PoliticasMemoria | Where-Object { (Get-RegValor $_.Caminho $_.Nome) -ne $_.Valor })
+    $faltando = @(Get-PoliticasPendentes)
     if ($faltando.Count -gt 0) {
         Add-Resultado 'Desempenho' 'Processos em segundo plano' 'Alerta' ("$($faltando.Count) ajuste(s) pendente(s): " + (($faltando | ForEach-Object { $_.Desc }) -join '; ')) 'PoliticasMemoria'
     } else {
@@ -1357,12 +1374,28 @@ function Set-ServicosFundo {
     }
 }
 
+function Get-PoliticasPendentes {
+    return @($PoliticasMemoria | Where-Object { -not $_.Opcional -and (Get-RegValor $_.Caminho $_.Nome) -ne $_.Valor })
+}
+
+# Cada politica e aplicada separada: uma negada nao impede as outras. Opcional negada (ex.: UCPD)
+# vira aviso; obrigatoria negada e informada no fim, depois de aplicar todas as demais.
 function Set-PoliticasMemoria {
+    $falhas = New-Object System.Collections.Generic.List[string]
     foreach ($p in $PoliticasMemoria) {
         if ((Get-RegValor $p.Caminho $p.Nome) -eq $p.Valor) { continue }
-        Set-RegValorComBackup $p.Caminho $p.Nome $p.Valor
-        Add-Acao 'Politica de memoria' $p.Desc
+        try {
+            Set-RegValorComBackup $p.Caminho $p.Nome $p.Valor
+            Add-Acao 'Politica de memoria' $p.Desc
+        } catch {
+            if ($p.Opcional) {
+                Write-Host "  [AVISO] $($p.Desc): o Windows protege este valor e nao permite alterar por script (nada a fazer)." -ForegroundColor Yellow
+            } else {
+                $falhas.Add("$($p.Desc) ($($_.Exception.Message))")
+            }
+        }
     }
+    if ($falhas.Count) { throw ("nao aplicado: " + ($falhas -join '; ')) }
 }
 
 function Invoke-OtimizarInicializacao {
@@ -2318,13 +2351,17 @@ try {
             $esc = if ($OtimizarDesempenho) { 'Todos' } else { 'Seguranca' }
             Invoke-Auditoria; New-PontoRestauracao; Invoke-Correcoes -Escopo $esc
             if ($RemoverBloatware) { Remove-Bloatware }
-            Invoke-Auditoria; [void](Export-Relatorio)
+            $script:SegundosMedicaoForcado = 10
+            try { Invoke-Auditoria } finally { $script:SegundosMedicaoForcado = $null }
+            [void](Export-Relatorio)
         }
         'Completo'  {
             Invoke-Auditoria; New-PontoRestauracao; Invoke-Correcoes -Escopo Todos
             Remove-Bloatware
             if (-not $script:LimpezaFeita) { Clear-ArquivosTemporarios }
-            Invoke-Auditoria; [void](Export-Relatorio)
+            $script:SegundosMedicaoForcado = 10
+            try { Invoke-Auditoria } finally { $script:SegundosMedicaoForcado = $null }
+            [void](Export-Relatorio)
         }
         'Desempenho' { [void](Invoke-OtimizacaoDesempenho) }
         'Otimizar'   { [void](Invoke-Otimizar) }
