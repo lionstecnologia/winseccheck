@@ -73,7 +73,7 @@ param(
     [string]$PastaSaida = "$env:ProgramData\WinSecCheck"
 )
 
-$Versao = '2.2.2'
+$Versao = '2.2.3'
 
 # Codigos de saida (para Tactical RMM / tarefa agendada):
 #   0 = concluido   1 = erro   2 = modo interativo sem usuario (use -Modo ... -Forcar)
@@ -1550,7 +1550,10 @@ function Invoke-Otimizar {
     New-PontoRestauracao
     Invoke-Correcoes -Escopo Desempenho
     Remove-Bloatware
-    if (-not $script:LimpezaFeita) { Clear-ArquivosTemporarios }
+    if (-not $script:LimpezaFeita) {
+        try { Clear-ArquivosTemporarios }
+        catch { Write-Host "  [FALHA] Limpeza de temporarios: $($_.Exception.Message). Os ajustes ja aplicados continuam valendo." -ForegroundColor Red }
+    }
     Write-Host "`nReavaliando..." -ForegroundColor Cyan
     $script:SegundosMedicaoForcado = 10
     try { Invoke-Auditoria -SoDesempenho } finally { $script:SegundosMedicaoForcado = $null }
@@ -1605,6 +1608,11 @@ function Install-AtualizacoesWindows {
 }
 
 $script:LimpezaFeita = $false
+# FreeSpace vem como UInt64: a conta e feita em double (o Max com 0 inteiro estourava acima de 2 GB)
+function Get-GanhoMB([double]$Antes, [double]$Depois) {
+    return [math]::Round([math]::Max([double]0, $Depois - $Antes) / 1MB, 0)
+}
+
 function Clear-ArquivosTemporarios {
     Write-Etapa 'Limpeza avancada (temporarios, caches, despejos de memoria, Windows Update)'
     $ErrorActionPreference = 'Continue'
@@ -1660,7 +1668,7 @@ function Clear-ArquivosTemporarios {
         if ($v -ne 0) { Add-Acao "Limpeza: $k" $txt }
     }
     $livreDepois = (Get-CimInstance Win32_LogicalDisk -Filter "DeviceID='$env:SystemDrive'").FreeSpace
-    $ganho = [math]::Round([math]::Max(0, $livreDepois - $livreAntes) / 1MB, 0)
+    $ganho = Get-GanhoMB $livreAntes $livreDepois
     Write-Host "  Espaco livre ganho em ${env:SystemDrive}: $ganho MB" -ForegroundColor Green
     Add-Acao 'Limpeza avancada' "$ganho MB liberados em $env:SystemDrive"
     $script:LimpezaFeita = $true
